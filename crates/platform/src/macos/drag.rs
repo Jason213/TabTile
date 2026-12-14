@@ -15,9 +15,10 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use block2::RcBlock;
+use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags};
+use objc2_app_kit::{NSEvent, NSEventMask, NSEventModifierFlags, NSScreen, NSWindow};
 use objc2_application_services::AXUIElement;
 use objc2_core_foundation::{
     CFMachPort, CFRetained, CFRunLoop, CFString, CGPoint, CGSize, kCFRunLoopCommonModes,
@@ -32,7 +33,7 @@ use tabtile_core::drag::{
 use tabtile_core::shortcut::Mods;
 
 use super::windows::SendElem;
-use super::{ax, bundle_id, mainq, now_ms, record, session, to_rect};
+use super::{ax, bundle_id, mainq, now_ms, record, session, to_rect, windows};
 use crate::{DragPolicy, Rect};
 
 /// 查光标下窗口的结果最晚多久内有效：目标应用无响应时，晚于此的结果按超时放弃。
@@ -266,6 +267,15 @@ fn blocked() -> Option<&'static str> {
     }
 }
 
+/// AppKit 用主屏左下角作原点。用起点的实际鼠标命中窗口号，避免按矩形猜测时穿透遮挡或抓到透明浮层。
+fn window_number_at(x: i32, y: i32) -> Option<u32> {
+    let mtm = MainThreadMarker::new()?;
+    let height = NSScreen::screens(mtm).iter().next()?.frame().size.height;
+    let point = CGPoint::new(f64::from(x), height - f64::from(y));
+    let number = NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(point, 0, mtm);
+    u32::try_from(number).ok().filter(|&id| id != 0)
+}
+
 /// 判定起点 (x, y) 下的窗口：录制快捷键或切换器显示中直接放弃；否则在临时线程里查，结果经主队列交回 `on_found`。
 fn request(id: u32, kind: DragKind, x: i32, y: i32) {
     if let Some(reason) = blocked() {
@@ -278,8 +288,9 @@ fn request(id: u32, kind: DragKind, x: i32, y: i32) {
         return;
     }
     let asked = Instant::now();
+    let wid = window_number_at(x, y);
     std::thread::spawn(move || {
-        let found = lookup(x, y, kind);
+        let found = lookup(x, y, kind, wid, asked + LOOKUP_TIMEOUT);
         mainq::run(move || on_found(id, kind, (x, y), asked, found));
     });
 }
@@ -394,8 +405,33 @@ fn abort() {
 ///
 /// # Errors
 /// 不是普通窗口（桌面、菜单栏、程序坞等）时为 `no-window`，属于本进程时为 `own`。
-fn lookup(x: i32, y: i32, kind: DragKind) -> Result<Found, &'static str> {
-    let win = ax::window_at(x, y).ok_or("no-window")?;
+fn lookup(
+    x: i32,
+    y: i32,
+    kind: DragKind,
+    wid: Option<u32>,
+    deadline: Instant,
+) -> Result<Found, &'static str> {
+    let direct = ax::window_at(x, y)
+        .ok_or("no-window")
+        .and_then(|win| describe(win, kind));
+    if !matches!(direct, Err("no-window")) {
+        return direct;
+    }
+    // 微信等应用的系统级 AX 查询可能失败。仅从命中窗口的所属进程找回同一窗口，
+    // 不用当前焦点替代鼠标下的窗口，也不延长本次按住的查询时限。
+    let wid = wid.ok_or("no-window")?;
+    let win = windows::drag_window(wid, deadline).ok_or("no-matching-window")?;
+    let found = describe(win, kind)?;
+    let r = found.frame;
+    if !(r.x..r.right()).contains(&x) || !(r.y..r.bottom()).contains(&y) {
+        return Err("window-moved");
+    }
+    log::info!("drag: matched window by id={wid}");
+    Ok(found)
+}
+
+fn describe(win: CFRetained<AXUIElement>, kind: DragKind) -> Result<Found, &'static str> {
     let pid = ax::pid(&win).ok_or("no-window")?;
     if pid == std::process::id() as i32 {
         return Err("own");
@@ -461,11 +497,15 @@ impl Target {
         }
     }
 
-    /// 写一次外框：移动只写位置；调整大小先写尺寸，读回应用实际接受的尺寸（可能被它的最小或最大尺寸改写），
-    /// 再按实际尺寸靠住对边写位置，否则缩过应用的最小尺寸时对边会跟着移动。读不到尺寸时：尺寸写入成功就按请求尺寸
-    /// 写位置（应用接受了请求尺寸的常见情况）；写入也失败，且位置取决于尺寸时（抓左边或上边），这一帧不写位置。
-    fn apply(&self, mut r: Rect) {
-        if self.kind == DragKind::Resize {
+    fn apply(&self, r: Rect) {
+        let position = |x: i32, y: i32| {
+            ax::set_position(&self.win.0, CGPoint::new(f64::from(x), f64::from(y)))
+        };
+        if self.kind == DragKind::Move {
+            position(r.x, r.y);
+            return;
+        }
+        let resize = || {
             let wrote = ax::set_size(
                 &self.win.0,
                 CGSize {
@@ -473,21 +513,11 @@ impl Target {
                     height: f64::from(r.h),
                 },
             );
-            let actual = ax::size(&self.win.0)
+            ax::size(&self.win.0)
                 .map(|s| (s.width.round() as i32, s.height.round() as i32))
-                .or(wrote.then_some((r.w, r.h)));
-            let Some(p) = anchored(r, self.grip, actual) else {
-                return;
-            };
-            r = p;
-        }
-        ax::set_position(
-            &self.win.0,
-            CGPoint {
-                x: f64::from(r.x),
-                y: f64::from(r.y),
-            },
-        );
+                .or(wrote.then_some((r.w, r.h)))
+        };
+        apply_resize(r, self.grip, resize, position);
     }
 
     /// 结束：恢复 `AXEnhancedUserInterface`。
@@ -496,6 +526,27 @@ impl Target {
             ax::set_bool(&self.app.0, "AXEnhancedUserInterface", true);
         }
     }
+}
+
+fn apply_resize(
+    r: Rect,
+    grip: Grip,
+    mut resize: impl FnMut() -> Option<(i32, i32)>,
+    mut position: impl FnMut(i32, i32) -> bool,
+) {
+    let Some(mut p) = anchored(r, grip, resize()) else {
+        return;
+    };
+    // 贴底或贴右时，有些应用先按旧原点限制尺寸。仅在上边或左边未能外扩时
+    // 先腾出空间再重试一次，另一轴仍以实际尺寸为准，避免越过最小尺寸时带动对边。
+    let room = (r.x.min(p.x), r.y.min(p.y));
+    if room != (p.x, p.y) && position(room.0, room.1) {
+        p = anchored(r, grip, resize()).unwrap_or(p);
+        if (p.x, p.y) == room {
+            return;
+        }
+    }
+    position(p.x, p.y);
 }
 
 /// 把操作交给写入线程（首次调用时启动它）。
@@ -542,5 +593,140 @@ fn write_loop(rx: &Receiver<Op>) {
             t.apply(r);
             std::thread::sleep(Duration::from_millis(DRAG_APPLY_MS));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tabtile_core::drag::grip_at;
+
+    // 模拟窗口只接受从当前原点到屏幕右下角的空间。
+    fn resize_at_screen_edge(start: Rect, grip: Grip, r: Rect) -> Rect {
+        let frame = Cell::new(start);
+        apply_resize(
+            r,
+            grip,
+            || {
+                let current = frame.get();
+                let w = r.w.min(start.right() - current.x);
+                let h = r.h.min(start.bottom() - current.y);
+                frame.set(Rect { w, h, ..current });
+                Some((w, h))
+            },
+            |x, y| {
+                frame.set(Rect {
+                    x,
+                    y,
+                    ..frame.get()
+                });
+                true
+            },
+        );
+        frame.get()
+    }
+
+    #[test]
+    fn grow_up_from_screen_bottom_while_shrinking_width() {
+        let start = Rect {
+            x: 0,
+            y: 293,
+            w: 1685,
+            h: 801,
+        };
+        let r = Rect {
+            x: 0,
+            y: 126,
+            w: 1635,
+            h: 968,
+        };
+        let grip = grip_at(start, start.right() - 1, start.y);
+        assert_eq!(resize_at_screen_edge(start, grip, r), r);
+    }
+
+    #[test]
+    fn grow_up_and_left_from_bottom_right() {
+        let start = Rect {
+            x: 300,
+            y: 200,
+            w: 500,
+            h: 400,
+        };
+        let r = Rect {
+            x: 100,
+            y: 80,
+            w: 700,
+            h: 520,
+        };
+        let grip = grip_at(start, start.x, start.y);
+        assert_eq!(resize_at_screen_edge(start, grip, r), r);
+    }
+
+    #[test]
+    fn top_left_resize_respects_minimum_and_maximum_sizes() {
+        let r = Rect {
+            x: -100,
+            y: 100,
+            w: 700,
+            h: 100,
+        };
+        let mut positions = Vec::new();
+        let mut sizes = [(500, 200), (600, 200)].into_iter();
+        apply_resize(
+            r,
+            grip_at(r, r.x, r.y),
+            || sizes.next(),
+            |x, y| {
+                positions.push((x, y));
+                true
+            },
+        );
+        assert_eq!(positions, [(-100, 0), (0, 0)]);
+    }
+
+    #[test]
+    fn shrinking_past_minimum_never_moves_the_opposite_edges() {
+        let r = Rect {
+            x: 200,
+            y: 150,
+            w: 150,
+            h: 100,
+        };
+        let mut calls = 0;
+        apply_resize(
+            r,
+            grip_at(r, r.x, r.y),
+            || {
+                calls += 1;
+                Some((300, 200))
+            },
+            |x, y| {
+                assert_eq!((x, y), (50, 50));
+                true
+            },
+        );
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn failed_retry_restores_the_last_known_anchor() {
+        let r = Rect {
+            x: 10,
+            y: 50,
+            w: 600,
+            h: 400,
+        };
+        let mut sizes = [(600, 300)].into_iter();
+        let mut positions = Vec::new();
+        apply_resize(
+            r,
+            grip_at(r, 310, r.y),
+            || sizes.next(),
+            |x, y| {
+                positions.push((x, y));
+                true
+            },
+        );
+        assert_eq!(positions, [(10, 50), (10, 150)]);
     }
 }

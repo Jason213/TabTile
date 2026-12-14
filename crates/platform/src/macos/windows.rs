@@ -215,8 +215,12 @@ fn sort_by_screen<T>(items: &mut [T], key: impl Fn(&T) -> u64, on_screen: &[u32]
 
 /// 列出所有桌面上 layer 为 0 的窗口（含最小化、其他桌面、全屏）。
 fn cg_windows() -> Vec<CgWindow> {
-    let option = CGWindowListOption::OptionAll | CGWindowListOption::ExcludeDesktopElements;
-    let Some(list) = CGWindowListCopyWindowInfo(option, 0) else {
+    list_windows(CGWindowListOption::OptionAll, 0)
+}
+
+fn list_windows(option: CGWindowListOption, relative_to: u32) -> Vec<CgWindow> {
+    let option = option | CGWindowListOption::ExcludeDesktopElements;
+    let Some(list) = CGWindowListCopyWindowInfo(option, relative_to) else {
         return Vec::new();
     };
     // SAFETY: 该函数返回的数组元素都是 CFDictionary<CFString, CFType>；以下键均为 CoreGraphics 导出的常量。
@@ -266,6 +270,50 @@ fn cg_windows() -> Vec<CgWindow> {
         });
     }
     out
+}
+
+/// 拖动查询运行在临时线程，不依赖主线程的切换器缓存，也不扫描其他桌面。
+pub(super) fn drag_window(wid: u32, deadline: Instant) -> Option<CFRetained<AXUIElement>> {
+    let pid = list_windows(CGWindowListOption::OptionIncludingWindow, wid)
+        .into_iter()
+        .find(|w| w.id == wid)?
+        .pid;
+    if pid == std::process::id() as i32 {
+        return None;
+    }
+    let app = RealAx.app(pid);
+    let prepare = |e: &SendElem| {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left < Duration::from_millis(1) {
+            return None;
+        }
+        RealAx.set_timeout(e, left.min(ELEMENT_TIMEOUT).as_secs_f32());
+        Some(())
+    };
+    prepare(&app)?;
+    let focused = ax::element_attr(&app.0, "AXFocusedWindow").map(SendElem);
+    let others = || {
+        prepare(&app)?;
+        RealAx.windows(&app).ok()
+    };
+    let found = matching_window(wid, focused, others, |w| {
+        prepare(w)?;
+        private::window_id(&w.0)
+    })?;
+    Some(found.0)
+}
+
+/// 即使是同一进程的焦点窗口，也只有窗口号一致才可以拖动。
+fn matching_window<T>(
+    wid: u32,
+    focused: Option<T>,
+    others: impl FnOnce() -> Option<Vec<T>>,
+    mut window_id: impl FnMut(&T) -> Option<u32>,
+) -> Option<T> {
+    let mut matches = |w: &T| window_id(w) == Some(wid);
+    focused
+        .filter(&mut matches)
+        .or_else(|| others()?.into_iter().find(matches))
 }
 
 /// 普通应用（激活策略为 Regular，不含本进程）的信息。
@@ -737,7 +785,23 @@ pub(crate) fn refresh_regular_apps() {
 
 #[cfg(test)]
 mod tests {
-    use super::{close_confirmed, pick_focused, sort_by_screen};
+    use super::{close_confirmed, matching_window, pick_focused, sort_by_screen};
+
+    #[test]
+    fn drag_fallback_only_accepts_the_window_under_the_pointer() {
+        let id = |n: &u32| Some(*n);
+        assert_eq!(
+            matching_window(7, Some(7), || panic!("无需枚举"), id),
+            Some(7)
+        );
+        assert_eq!(
+            matching_window(7, Some(6), || Some(vec![6, 7]), id),
+            Some(7)
+        );
+        assert_eq!(matching_window(7, None, || Some(vec![7]), id), Some(7));
+        assert_eq!(matching_window(7, Some(6), || Some(vec![6, 8]), id), None);
+        assert_eq!(matching_window(7, Some(6), || None, id), None);
+    }
 
     #[test]
     fn pick_focused_rules() {
