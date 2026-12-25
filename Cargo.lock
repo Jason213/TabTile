@@ -4540,7 +4540,7 @@ dependencies = [
 
 [[package]]
 name = "tabtile"
-version = "1.1.5"
+version = "1.1.6"
 dependencies = [
  "embed-resource",
  "log",
@@ -4552,7 +4552,7 @@ dependencies = [
 
 [[package]]
 name = "tabtile-core"
-version = "1.1.5"
+version = "1.1.6"
 dependencies = [
  "serde",
  "serde_json",
@@ -4561,7 +4561,7 @@ dependencies = [
 
 [[package]]
 name = "tabtile-iconhelper"
-version = "1.1.5"
+version = "1.1.6"
 dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
@@ -4571,7 +4571,7 @@ dependencies = [
 
 [[package]]
 name = "tabtile-ipc"
-version = "1.1.5"
+version = "1.1.6"
 dependencies = [
  "interprocess",
  "libc",
@@ -4582,7 +4582,7 @@ dependencies = [
 
 [[package]]
 name = "tabtile-itest"
-version = "1.1.5"
+version = "1.1.6"
 dependencies = [
  "libc",
  "log",
@@ -4600,7 +4600,7 @@ dependencies = [
 
 [[package]]
 name = "tabtile-platform"
-version = "1.1.5"
+version = "1.1.6"
 dependencies = [
  "block2 0.6.2",
  "libc",
@@ -4622,7 +4622,7 @@ dependencies = [
 
 [[package]]
 name = "tabtile-settings"
-version = "1.1.5"
+version = "1.1.6"
 dependencies = [
  "embed-resource",
  "i-slint-backend-testing",

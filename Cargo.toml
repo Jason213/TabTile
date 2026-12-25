@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/core", "crates/ipc", "crates/platform", "crates/app", "crates/iconhelper", "crates/itest", "crates/settings"]
 
 [workspace.package]
-version = "1.1.5"
+version = "1.1.6"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
