@@ -3,7 +3,7 @@
 //! 读入规则：缺少的字段取默认值；单个条目不合法时记警告并回退或丢弃该条目，其余照常；
 //! 文件不是合法 JSON 或版本高于本程序支持的版本时，整份配置用默认值（`LoadSource::Unreadable`），且不改写原文件。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Write as _;
 use std::path::Path;
 
@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 use crate::action::Action;
 use crate::custom::{CustomSize, Position, TargetDisplay};
 use crate::drag::{DragSettings, default_drag, mods_text, parse_mods};
+use crate::function_keys::Rule;
 use crate::hover_focus::{DELAYS_MS, HoverFocusSettings, PauseKey};
 use crate::hyper::{Converted, HyperKey, HyperRelay, HyperSettings, TapAction};
 use crate::i18n::{self, Lang, Localized};
@@ -48,6 +49,8 @@ pub struct Config {
     pub language: Language,
     pub layout: LayoutSettings,
     pub bindings: BTreeMap<Action, Option<Shortcut>>,
+    /// macOS 按前台应用生效，其他平台保留配置但不应用。
+    pub function_keys: Vec<Rule>,
     pub custom_sizes: Vec<CustomSize>,
     /// “移到第 i 块显示器”的快捷键，下标即序号（0 基），`None` 为未绑定；末尾不留 `None`。
     pub display_shortcuts: Vec<Option<Shortcut>>,
@@ -79,6 +82,7 @@ impl Default for Config {
                 repeat_mode: RepeatMode::CycleSize,
             },
             bindings: default_bindings(cfg!(windows)),
+            function_keys: Vec::new(),
             custom_sizes: Vec::new(),
             display_shortcuts: Vec::new(),
             ignored_apps: Vec::new(),
@@ -534,6 +538,38 @@ impl Diagnostics {
     }
 }
 
+fn parse_function_keys(value: Option<&Value>, w: &mut Diagnostics) -> Vec<Rule> {
+    let mut out = Vec::new();
+    let Some(value) = value else {
+        return out;
+    };
+    let Some(rows) = value.as_array() else {
+        w.push(|lang| lang.invalid_as("function_keys", value, "[]"));
+        return out;
+    };
+    let mut seen = HashSet::new();
+    for (i, row) in rows.iter().enumerate() {
+        let parse = || {
+            let to = match row.get("to") {
+                None => "",
+                Some(v) => v.as_str()?,
+            };
+            Rule::new(row.get("app")?.as_str()?, row.get("from")?.as_str()?, to)
+        };
+        if let Some(rule) = parse()
+            && seen.insert((rule.app.to_ascii_lowercase(), rule.from))
+        {
+            out.push(rule);
+        } else {
+            w.push(|lang| match lang {
+                Lang::Zh => format!("function_keys[{i}] 无效或重复，已忽略"),
+                Lang::En => format!("Ignored invalid or duplicate function_keys[{i}]"),
+            });
+        }
+    }
+    out
+}
+
 impl LoadReport {
     /// 返回指定语言的诊断，保持解析时的顺序和配置路径。
     pub fn warnings_in(&self, lang: Lang) -> &[String] {
@@ -587,6 +623,7 @@ pub fn parse(json: &str) -> LoadReport {
         },
         layout: parse_layout(root.get("layout"), &mut w),
         bindings: parse_bindings(root.get("bindings"), &mut w),
+        function_keys: parse_function_keys(root.get("function_keys"), &mut w),
         custom_sizes: parse_custom_sizes(root.get("custom_sizes"), &mut w),
         display_shortcuts: parse_display_shortcuts(root.get("display_shortcuts"), &mut w),
         ignored_apps: parse_ignored(root.get("ignored_apps"), "ignored_apps", &mut w),
@@ -1011,6 +1048,9 @@ pub fn to_value(cfg: &Config) -> Value {
         "language": enum_name(LANGUAGES, &cfg.language),
         "layout": serde_json::to_value(&cfg.layout).expect("布局设置可序列化"),
         "bindings": bindings,
+        "function_keys": cfg.function_keys.iter().map(|r| json!({
+            "app": r.app, "from": r.from.to_string(), "to": r.to.to_string()
+        })).collect::<Vec<_>>(),
         "custom_sizes": customs,
         "display_shortcuts": cfg
             .display_shortcuts

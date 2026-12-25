@@ -1,5 +1,5 @@
 // TabTile 设置窗口：左侧固定导航（偏好 / 窗口管理 / 配置文件三组），右侧页面；出错时内容区底部浮出提示条。
-// 页面编号：0 通用、1 权限、2 关于、3 布局快捷键、4 自定义尺寸、5 切换器、6 例外应用、7 配置导入与导出、8 引导（不列入侧栏）。
+// 页面编号：0 通用、1 权限、2 关于、3 布局快捷键、4 自定义尺寸、5 显示器、6 切换器、7 例外应用、8 配置导入与导出、9 引导、10 应用功能键（macOS）。
 import { Button, ScrollView, Palette } from "std-widgets.slint";
 import { NavItem, NavGroup, PageHead, Theme, ErrorBar, AlertIcon } from "widgets.slint";
 import { WelcomePage } from "welcome.slint";
@@ -12,6 +12,7 @@ import { HyperDialog, HyperDialogData } from "hyper_dialog.slint";
 import { CustomPage, CustomDialog, CustomFormData } from "custom.slint";
 import { SwitcherPage, FieldRow, SetTabData } from "switcher.slint";
 import { AppPicker, AppRow } from "app_picker.slint";
+import { FunctionKeysPage, FunctionRow } from "function_keys.slint";
 import { ExceptionsPage } from "exceptions.slint";
 import { DisplaysPage, DisplayBox, DisplayRow } from "displays.slint";
 import { TransferPage, ImportDialog } from "transfer.slint";
@@ -71,7 +72,7 @@ export component AppWindow inherits Window {
     preferred-width: 920px;
     preferred-height: 680px;
     min-width: 760px;
-    min-height: 520px;
+    min-height: root.mac ? 590px : 520px;
 
     in property <bool> mac;
     // macOS 标题栏透明、内容延伸到顶部（由 Rust 设置窗口属性）：侧栏与内容区顶部让出红黄绿按钮所在的标题栏高度。
@@ -205,6 +206,35 @@ export component AppWindow inherits Window {
     in property <bool> switcher-apps-current;
     in-out property <int> switcher-position;
     in-out property <string> switcher-delay-text;
+    in property <int> function-count;
+    in property <string> function-notice;
+    in property <[FunctionRow]> function-rows;
+    in-out property <string> function-app;
+    in-out property <string> function-name;
+    // 录制中 1 为触发键、2 为输出组合。失焦或离开本页后丢弃迟到的结果。
+    in-out property <int> function-recording;
+    callback record-function(int);
+    pure callback function-shortcut(string) -> ShortcutRow;
+    in-out property <int> function-key-index;
+    in-out property <bool> function-shift;
+    in-out property <bool> function-ctrl;
+    in-out property <bool> function-alt;
+    in-out property <bool> function-cmd;
+    in-out property <bool> function-extra-ctrl;
+    in-out property <bool> function-extra-alt;
+    in-out property <bool> function-extra-shift;
+    in-out property <bool> function-extra-cmd;
+    in-out property <int> function-output-kind;
+    in-out property <string> function-output-text;
+    // 录入成功、载入和清除都替换整个目标。取消录入时保留手动选择的修饰键。
+    public function fill-function-output(value: string) {
+        root.function-output-kind = value == "" ? 0 : 1;
+        root.function-output-text = value;
+        root.function-extra-shift = false; root.function-extra-ctrl = false;
+        root.function-extra-alt = false; root.function-extra-cmd = false;
+    }
+    callback save-function(string, string, string);
+    callback remove-function(int);
     in property <[AppRow]> exception-rows;
     in property <[AppRow]> ignored-rows;
     in property <[AppRow]> hover-ignored-rows;
@@ -300,7 +330,7 @@ export component AppWindow inherits Window {
 
     HorizontalLayout {
         visible: root.page != 9;
-        // 左侧导航：应用图标与运行状态、三组导航、底部“退出”。点过导航后，上下方向键在 0–8 页之间切换（9 为引导页）。
+        // 左侧导航：应用图标与运行状态、三组导航、底部“退出”。点过导航后，上下方向键切换页面（9 是引导页，macOS 的 10 插在 7 和 8 之间）。
         Rectangle {
             width: 216px;
             background: Theme.sidebar;
@@ -308,11 +338,15 @@ export component AppWindow inherits Window {
                 enabled: !root.modal;
                 key-pressed(event) => {
                     if (event.text == Key.DownArrow) {
-                        if (root.page < 8) { root.page += 1; }
+                        if (root.mac && root.page == 7) { root.page = 10; }
+                        else if (root.page == 10) { root.page = 8; }
+                        else if (root.page < 8) { root.page += 1; }
                         return accept;
                     }
                     if (event.text == Key.UpArrow) {
-                        if (root.page > 0 && root.page <= 8) { root.page -= 1; }
+                        if (root.mac && root.page == 8) { root.page = 10; }
+                        else if (root.page == 10) { root.page = 7; }
+                        else if (root.page > 0 && root.page <= 8) { root.page -= 1; }
                         return accept;
                     }
                     reject
@@ -361,11 +395,20 @@ export component AppWindow inherits Window {
                     NavItem { title: @tr("显示器"); icon: @image-url("icons/displays.svg"); count: root.display-count > 0 ? "\{root.display-count}" : ""; mac: root.mac; focused: nav-keys.has-focus; active: root.page == 5; clicked => { root.page = 5; nav-keys.focus(); } }
                     NavItem { title: @tr("切换器"); icon: @image-url("icons/switcher.svg"); count: "\{root.switcher-tabs.length}"; mac: root.mac; focused: nav-keys.has-focus; active: root.page == 6; clicked => { root.page = 6; nav-keys.focus(); } }
                     NavItem { title: @tr("例外应用"); icon: @image-url("icons/exceptions.svg"); count: root.exception-rows.length + root.ignored-rows.length + root.hover-ignored-rows.length > 0 ? "\{root.exception-rows.length + root.ignored-rows.length + root.hover-ignored-rows.length}" : ""; mac: root.mac; focused: nav-keys.has-focus; active: root.page == 7; clicked => { root.page = 7; nav-keys.focus(); } }
+                    if root.mac: NavItem {
+                        title: @tr("应用功能键"); icon: @image-url("icons/bindings.svg");
+                        count: root.function-count > 0 ? "\{root.function-count}" : "";
+                        mac: true; focused: nav-keys.has-focus; active: root.page == 10;
+                        clicked => { root.page = 10; nav-keys.focus(); }
+                    }
                     NavGroup { text: @tr("配置文件"); }
                     NavItem { title: @tr("配置导入与导出"); icon: @image-url("icons/transfer.svg"); mac: root.mac; focused: nav-keys.has-focus; active: root.page == 8; clicked => { root.page = 8; nav-keys.focus(); } }
                     // 把“退出”推到侧栏底部，与导航分开。
                     Rectangle { vertical-stretch: 1; }
-                    NavItem { title: @tr("退出 TabTile"); icon: @image-url("icons/quit.svg"); mac: root.mac; active: false; clicked => { root.quit-open = true; } }
+                    NavItem { title: @tr("退出 TabTile"); icon: @image-url("icons/quit.svg"); mac: root.mac; active: false; clicked => {
+                        if root.function-recording != 0 { root.record-function(0); }
+                        root.quit-open = true;
+                    } }
                 }
             }
         }
@@ -555,6 +598,33 @@ export component AppWindow inherits Window {
                             position-changed(i) => { root.switcher-position-changed(i); }
                             delay-edited(t) => { root.switcher-delay-edited(t); }
                             show-permissions => { root.page = 1; }
+                        }
+                        if root.ready && root.mac && root.page == 10: FunctionKeysPage {
+                            enabled: root.editable;
+                            rows: root.function-rows;
+                            notice: root.function-notice;
+                            hyper-enabled: root.hyper.show-status;
+                            app <=> root.function-app;
+                            name <=> root.function-name;
+                            recording: root.function-recording;
+                            record(kind) => { root.record-function(kind); }
+                            shortcut(value) => { root.function-shortcut(value) }
+                            set-output(value) => { root.fill-function-output(value); }
+                            key-index <=> root.function-key-index;
+                            shift <=> root.function-shift;
+                            ctrl <=> root.function-ctrl;
+                            alt <=> root.function-alt;
+                            cmd <=> root.function-cmd;
+                            extra-ctrl <=> root.function-extra-ctrl;
+                            extra-alt <=> root.function-extra-alt;
+                            extra-shift <=> root.function-extra-shift;
+                            extra-cmd <=> root.function-extra-cmd;
+                            output-kind <=> root.function-output-kind;
+                            output-text <=> root.function-output-text;
+                            pick-running => { root.add-running(3); }
+                            pick-file => { root.add-file(3); }
+                            save(app, input, output) => { root.save-function(app, input, output); }
+                            remove(i) => { root.remove-function(i); }
                         }
                         if root.ready && root.page == 7: ExceptionsPage {
                             enabled: root.editable;

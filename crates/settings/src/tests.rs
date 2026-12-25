@@ -11,7 +11,7 @@ use tabtile_core::i18n::Lang;
 /// 界面会变成英文，而测试按中文可访问名称查找控件。正式程序启动时也会用 `select_language` 覆盖自动选择，
 /// 这里保持同样的做法，使测试结果不随运行环境的系统语言变化。
 fn zh_window() -> AppWindow {
-    let ui = AppWindow::new().unwrap();
+    let ui = new_window().unwrap();
     select_language(Lang::Zh).unwrap();
     ui
 }
@@ -158,6 +158,8 @@ fn language_switch_updates_rust_texts() {
         update: Default::default(),
         displays: Vec::new(),
         hyper: Default::default(),
+        #[cfg(target_os = "macos")]
+        function_key_notice: None,
     };
     app.on_msg(ServerMsg::State {
         ack: None,
@@ -165,6 +167,34 @@ fn language_switch_updates_rust_texts() {
     });
     assert_eq!(ui.get_binding_rows().row_data(0).unwrap().label, "左半");
     assert_eq!(ui.get_status(), "修改即时生效");
+    #[cfg(target_os = "macos")]
+    {
+        use i_slint_backend_testing::ElementHandle;
+        ui.set_page(10);
+        ui.show().unwrap();
+        let message = "F4 与已有映射冲突";
+        state.function_key_notice = Some(message.into());
+        app.on_msg(ServerMsg::State {
+            ack: None,
+            state: Box::new(state.clone()),
+        });
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, message)
+                .next()
+                .is_some()
+        );
+        state.function_key_notice = None;
+        app.on_msg(ServerMsg::State {
+            ack: None,
+            state: Box::new(state.clone()),
+        });
+        assert!(
+            ElementHandle::find_by_accessible_label(&ui, message)
+                .next()
+                .is_none()
+        );
+        ui.set_page(0);
+    }
     app.model.on_error("原有错误".into());
     state.lang = Lang::En;
     app.on_msg(ServerMsg::State {
@@ -285,6 +315,8 @@ fn server_state_fills_tabs_and_sidebar() {
         update: Default::default(),
         displays: Vec::new(),
         hyper: Default::default(),
+        #[cfg(target_os = "macos")]
+        function_key_notice: None,
     };
     app.on_msg(ServerMsg::State {
         ack: None,
@@ -577,6 +609,8 @@ fn display_rows_keep_focus_across_poll() {
         update: Default::default(),
         displays: vec![display(0), display(1000), display(2000)],
         hyper: Default::default(),
+        #[cfg(target_os = "macos")]
+        function_key_notice: None,
     };
     app.on_msg(ServerMsg::State {
         ack: None,
@@ -648,6 +682,8 @@ fn sidebar_display_count_is_recorded_shortcuts() {
             config_notice: None,
             update: Default::default(),
             hyper: Default::default(),
+            #[cfg(target_os = "macos")]
+            function_key_notice: None,
             displays: vec![tabtile_ipc::DisplayInfo {
                 frame: tabtile_core::geometry::Rect {
                     x: 0,
@@ -711,6 +747,8 @@ fn display_page_toggles_numbers() {
         update: Default::default(),
         displays: Vec::new(),
         hyper: Default::default(),
+        #[cfg(target_os = "macos")]
+        function_key_notice: None,
     };
     app.borrow_mut().on_msg(ServerMsg::State {
         ack: None,
@@ -1067,6 +1105,611 @@ fn sidebar_fits_min_window_height() {
     assert!(bottom <= 520.0, "退出项下沿 {bottom}");
 }
 
+#[test]
+fn mac_sidebar_fits_min_window_height() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = zh_window();
+    ui.set_mac(true);
+    ui.set_unified_titlebar(true);
+    ui.window().set_size(slint::LogicalSize::new(760., 590.));
+    ui.set_ready(true);
+    ui.set_page(10);
+    ui.show().unwrap();
+    let quit = nav_item(&ui, "退出 TabTile");
+    let bottom = quit.absolute_position().y + quit.size().height;
+    assert!(bottom <= 590., "退出项下沿 {bottom}");
+    let find = |label: &str| {
+        i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .unwrap()
+    };
+    ui.set_function_recording(2);
+    ui.set_waiting(true);
+    for (lang, reset, save, prompt) in [
+        (Lang::Zh, "重置表单", "保存规则", "按下组合键…（Esc 取消）"),
+        (
+            Lang::En,
+            "Reset form",
+            "Save rule",
+            "Press shortcut… (Esc to cancel)",
+        ),
+    ] {
+        select_language(lang).unwrap();
+        let (reset, save, prompt) = (find(reset), find(save), find(prompt));
+        assert_eq!(reset.accessible_enabled(), Some(false));
+        assert!(reset.absolute_position().x + reset.size().width <= save.absolute_position().x);
+        assert!(save.absolute_position().x + save.size().width <= 760.);
+        assert!(
+            prompt.size().width > 0. && prompt.absolute_position().x + prompt.size().width <= 760.
+        );
+    }
+}
+
+fn function_window() -> AppWindow {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = zh_window();
+    ui.set_mac(true);
+    ui.set_ready(true);
+    ui.set_page(10);
+    ui
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn mac_function_recorders_keep_their_bounds() {
+    use i_slint_backend_testing::ElementHandle;
+    use slint::platform::PointerEventButton;
+    let ui = function_window();
+    let weak = ui.as_weak();
+    ui.on_record_function(move |field| {
+        let ui = weak.unwrap();
+        ui.set_function_recording(field);
+        ui.set_waiting(field != 0);
+    });
+    ui.show().unwrap();
+    for (lang, labels, prompt, manual, save) in [
+        (
+            Lang::Zh,
+            ["触发键 未设置", "目标键 标准功能键"],
+            "按下组合键…（Esc 取消）",
+            "▸ 手动设置",
+            "保存规则",
+        ),
+        (
+            Lang::En,
+            ["Input Unassigned", "Output Standard F key"],
+            "Press shortcut… (Esc to cancel)",
+            "▸ Manual setup",
+            "Save rule",
+        ),
+    ] {
+        select_language(lang).unwrap();
+        let find = |label: &str| {
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .next()
+                .unwrap()
+        };
+        let fields = labels.map(find);
+        let bounds = || {
+            i_slint_backend_testing::mock_elapsed_time(Duration::ZERO);
+            fields.each_ref().map(|f| (f.absolute_position(), f.size()))
+        };
+        for width in [760., 920.] {
+            ui.window().set_size(slint::LogicalSize::new(width, 590.));
+            let initial = bounds();
+            let [(p, size), (q, other)] = initial;
+            assert_eq!(size, slint::LogicalSize::new(180., 28.));
+            assert_eq!(size, other);
+            assert_eq!(p.x, q.x);
+            assert!(p.y + size.height <= q.y && q.x + size.width <= width - 28.);
+            let save_y = find(save).absolute_position().y;
+            for (i, field) in fields.iter().enumerate() {
+                field.mock_single_click(PointerEventButton::Left);
+                assert_eq!(ui.get_function_recording(), i as i32 + 1);
+                let hint = find(prompt);
+                let pos = hint.absolute_position();
+                let (origin, size) = initial[i];
+                assert!(pos.x >= origin.x && pos.x + hint.size().width <= origin.x + size.width);
+                assert!(pos.y >= origin.y && pos.y + hint.size().height <= origin.y + size.height);
+                assert_eq!(fields[1 - i].accessible_enabled(), Some(false));
+                assert_eq!(bounds(), initial);
+                assert_eq!(find(save).absolute_position().y, save_y);
+                // 与布局快捷键的行为一致，等待期间重复点击不能重入。
+                field.mock_single_click(PointerEventButton::Left);
+                assert_eq!(ui.get_function_recording(), i as i32 + 1);
+                ui.set_function_recording(0);
+                ui.set_waiting(false);
+                assert_eq!(field.accessible_label().unwrap(), labels[i]);
+                assert_eq!(bounds(), initial);
+            }
+            let toggle = find(manual);
+            toggle.invoke_accessible_default_action();
+            assert_eq!(bounds(), initial);
+            assert!(find(save).absolute_position().y > save_y);
+            toggle.invoke_accessible_default_action();
+            assert_eq!(bounds(), initial);
+            assert_eq!(find(save).absolute_position().y, save_y);
+        }
+    }
+}
+
+#[test]
+fn mac_function_recorder_keyboard_and_hyper() {
+    use i_slint_backend_testing::ElementHandle;
+    use slint::platform::Key;
+    let ui = function_window();
+    ui.show().unwrap();
+    let weak = ui.as_weak();
+    ui.on_record_function(move |field| weak.unwrap().set_function_recording(field));
+    assert!(tab_to(&ui, "触发键 未设置"));
+    press_key(&ui, Key::Return);
+    assert_eq!(ui.get_function_recording(), 1);
+    ui.set_function_recording(0);
+    assert!(tab_to(&ui, "目标键 标准功能键"));
+    press_key(&ui, Key::Space);
+    assert_eq!(ui.get_function_recording(), 2);
+    ui.set_function_recording(0);
+    ui.set_hyper(HyperRow {
+        show_status: true,
+        ..Default::default()
+    });
+    for label in ["触发键 未设置", "目标键 标准功能键"] {
+        let field = ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .unwrap();
+        assert_eq!(field.accessible_enabled(), Some(false));
+        field.invoke_accessible_default_action();
+        assert_eq!(ui.get_function_recording(), 0);
+    }
+}
+
+#[test]
+fn function_fields_clear_only_the_draft() {
+    use i_slint_backend_testing::ElementHandle;
+    use slint::platform::Key;
+    let ui = function_window();
+    let rule = Rule::new("org.test", "shift+f4", "shift+f16").unwrap();
+    ui.set_function_rows(ModelRc::new(VecModel::from(vec![function_row(
+        &rule,
+        "DiffCode".into(),
+    )])));
+    ui.show().unwrap();
+    let find = |label: &str| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .unwrap()
+    };
+    let save = find("保存规则");
+    find("载入").invoke_accessible_default_action();
+    assert_eq!(find("⇧F4").size().width, 112.);
+    assert_eq!(find("⇧F16").size().width, 132.);
+    assert!(tab_to(&ui, "目标键 ⇧F16"));
+    press_key(&ui, Key::Backspace);
+    assert_eq!(ui.get_function_output_kind(), 0);
+    assert!(ui.get_function_output_text().is_empty());
+    assert_eq!(save.accessible_enabled(), Some(true));
+    assert!(tab_to(&ui, "触发键 ⇧F4"));
+    press_key(&ui, Key::Delete);
+    assert!(!ui.get_function_shift());
+    assert_eq!(ui.get_function_key_index(), 0);
+    assert_eq!(save.accessible_enabled(), Some(false));
+    assert_eq!(ui.get_function_app(), "org.test");
+    find("载入").invoke_accessible_default_action();
+    assert_eq!(save.accessible_enabled(), Some(true));
+    let clear = ElementHandle::find_by_accessible_label(&ui, "清除").collect::<Vec<_>>();
+    assert_eq!(clear.len(), 2);
+    clear[1].invoke_accessible_default_action();
+    assert_eq!(ui.get_function_output_kind(), 0);
+    clear[0].invoke_accessible_default_action();
+    assert_eq!(save.accessible_enabled(), Some(false));
+    let saved = ui.get_function_rows().row_data(0).unwrap();
+    assert_eq!(saved.input.key, "⇧F4");
+    assert_eq!(saved.target.key, "⇧F16");
+    assert_eq!(saved.target.keys.row_count(), 2);
+}
+
+// 按组件名读取实际键帽区域需要 Slint 的调试信息。
+#[cfg(debug_assertions)]
+#[test]
+fn function_shortcuts_center_or_leave_space_for_clear() {
+    use i_slint_backend_testing::ElementHandle;
+    let ui = function_window();
+    ui.set_function_output_kind(1);
+    ui.set_function_output_text("f16".into());
+    ui.show().unwrap();
+    let caps = || {
+        ElementHandle::find_by_element_type_name(&ui, "KeyCaps")
+            .next()
+            .unwrap()
+    };
+    let field = ElementHandle::find_by_accessible_label(&ui, "目标键 F16")
+        .next()
+        .unwrap();
+    let center = |e: &ElementHandle| e.absolute_position().x + e.size().width / 2.;
+    assert!((center(&caps()) - center(&field)).abs() <= 0.5);
+    ui.set_function_output_text("ctrl+alt+shift+cmd+page_down".into());
+    let clear = ElementHandle::find_by_accessible_label(&ui, "清除")
+        .find(|e| e.accessible_enabled() == Some(true))
+        .unwrap();
+    let keys = caps();
+    assert!(keys.absolute_position().x >= field.absolute_position().x);
+    assert!(keys.absolute_position().x + keys.size().width <= clear.absolute_position().x);
+}
+
+#[test]
+fn function_invalid_output_cannot_be_saved_as_a_shortcut() {
+    use i_slint_backend_testing::ElementHandle;
+    let ui = function_window();
+    ui.set_function_app("org.test".into());
+    ui.set_function_key_index(12);
+    ui.set_function_output_kind(1);
+    ui.show().unwrap();
+    let find = |label: &str| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .unwrap()
+    };
+    let save = find("保存规则");
+    for input in ["shift+f21", "cmd+cmd+a", "ctrl+"] {
+        ui.set_function_output_text(input.into());
+        assert_eq!(save.accessible_enabled(), Some(false), "{input}");
+        assert!(find("目标键 快捷键无效").size().width > 0.);
+    }
+    ElementHandle::find_by_accessible_label(&ui, "清除")
+        .nth(1)
+        .unwrap()
+        .invoke_accessible_default_action();
+    assert!(ui.get_function_output_text().is_empty());
+    assert_eq!(save.accessible_enabled(), Some(true));
+    ui.set_function_output_kind(1);
+    ui.set_function_output_text("ctrl+alt+shift+cmd+f20".into());
+    assert_eq!(save.accessible_enabled(), Some(true));
+    assert!(find("目标键 ⌃⌥⇧⌘F20").size().width > 0.);
+    ui.set_function_output_text("  ".into());
+    assert_eq!(save.accessible_enabled(), Some(true));
+    assert!(find("目标键 标准功能键").size().width > 0.);
+}
+
+#[test]
+fn mac_function_modifiers_keep_their_positions_when_toggled() {
+    use i_slint_backend_testing::ElementHandle;
+    let ui = function_window();
+    ui.set_function_key_index(1);
+    ui.show().unwrap();
+    ElementHandle::find_by_accessible_label(&ui, "▸ 手动设置")
+        .next()
+        .unwrap()
+        .invoke_accessible_default_action();
+    for lang in [Lang::Zh, Lang::En] {
+        select_language(lang).unwrap();
+        for width in [920., 760.] {
+            ui.window().set_size(slint::LogicalSize::new(width, 590.));
+            // 默认只显示触发键的修饰键，选择 F13 后再检查目标键一行。
+            for (row, kind) in [(0, 0), (1, 2)] {
+                ui.set_function_output_kind(kind);
+                let keys = ["⇧", "⌃", "⌥", "⌘"].map(|label| {
+                    ElementHandle::find_by_accessible_label(&ui, label)
+                        .nth(row)
+                        .unwrap()
+                });
+                let layout = || {
+                    // 让勾选状态对应的条件控件完成更新，再读取布局。
+                    i_slint_backend_testing::mock_elapsed_time(Duration::ZERO);
+                    keys.each_ref()
+                        .map(|k| (k.absolute_position().x, k.size().width))
+                };
+                let initial = layout();
+                let (last_x, last_width) = initial[3];
+                assert!(last_x + last_width <= width - 28.);
+                for checked in [true, false] {
+                    for key in &keys {
+                        key.mock_single_click(slint::platform::PointerEventButton::Left);
+                        assert_eq!(key.accessible_checked(), Some(checked));
+                        assert_eq!(layout(), initial, "{lang:?} width={width} row={row}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn mac_function_keys_page_select_save_load_and_remove() {
+    use i_slint_backend_testing::ElementHandle;
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = zh_window();
+    ui.set_ready(true);
+    ui.set_mac(true);
+    ui.set_page(0);
+    ui.show().unwrap();
+    nav_item(&ui, "应用功能键").invoke_accessible_default_action();
+    assert_eq!(ui.get_page(), 10);
+    let saved = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let dest = saved.clone();
+    ui.on_save_function(move |app, from, to| {
+        dest.borrow_mut()
+            .push((app.to_string(), from.to_string(), to.to_string()))
+    });
+    ui.set_function_app("org.first".into());
+    let click = |label: &str| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .unwrap()
+            .invoke_accessible_default_action()
+    };
+    let save = ElementHandle::find_by_accessible_label(&ui, "保存规则")
+        .next()
+        .unwrap();
+    assert_eq!(save.accessible_enabled(), Some(false));
+    click("▸ 手动设置");
+    let input = combobox(&ui, "功能键");
+    assert_eq!(input.accessible_value().unwrap(), "未设置");
+    input.invoke_accessible_increment_action();
+    assert_eq!(save.accessible_enabled(), Some(true));
+    click("保存规则");
+    assert_eq!(
+        saved.borrow()[0],
+        ("org.first".into(), "F1".into(), "".into())
+    );
+    let rule = Rule::new("org.second", "shift+f4", "shift+f16").unwrap();
+    ui.set_function_rows(ModelRc::new(VecModel::from(vec![function_row(
+        &rule,
+        String::new(),
+    )])));
+    click("载入");
+    click("保存规则");
+    assert_eq!(
+        saved.borrow()[1],
+        ("org.second".into(), "shift+F4".into(), "shift+f16".into())
+    );
+    assert_eq!(ui.get_function_app(), "org.second");
+    ui.set_function_name("Second".into());
+    ui.set_function_ctrl(true);
+    ui.set_function_alt(true);
+    ui.set_function_cmd(true);
+    ui.set_function_output_kind(5);
+    ui.set_function_extra_shift(true);
+    ui.set_function_extra_ctrl(true);
+    ui.set_function_extra_alt(true);
+    ui.set_function_extra_cmd(true);
+    let removed = std::rc::Rc::new(std::cell::Cell::new(-1));
+    let idx = removed.clone();
+    ui.on_remove_function(move |i| idx.set(i));
+    click("重置表单");
+    assert!(ui.get_function_app().is_empty() && ui.get_function_name().is_empty());
+    assert_eq!(ui.get_function_key_index(), 0);
+    assert!(!ui.get_function_shift() && !ui.get_function_ctrl());
+    assert!(!ui.get_function_alt() && !ui.get_function_cmd());
+    assert_eq!(ui.get_function_output_kind(), 0);
+    assert!(ui.get_function_output_text().is_empty());
+    assert!(!ui.get_function_extra_shift() && !ui.get_function_extra_ctrl());
+    assert!(!ui.get_function_extra_alt() && !ui.get_function_extra_cmd());
+    assert_eq!(ui.get_function_rows().row_count(), 1);
+    assert_eq!(saved.borrow().len(), 2);
+    assert_eq!(removed.get(), -1);
+    click("载入");
+    assert_eq!(ui.get_function_app(), "org.second");
+    assert_eq!(ui.get_function_key_index(), 4);
+    assert!(ui.get_function_shift());
+    assert_eq!(ui.get_function_output_text(), "shift+f16");
+    click("删除");
+    assert_eq!(removed.get(), 0);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn function_capture_only_fills_the_selected_field() {
+    use i_slint_backend_testing::ElementHandle;
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = zh_window();
+    let endpoint = tabtile_ipc::endpoint_for(Path::new(&format!(
+        "function-record-test-{}",
+        std::process::id()
+    )));
+    let listener = tabtile_ipc::listen(&endpoint).unwrap();
+    let conn = conn::start(&endpoint, |_| {}, || {}).unwrap();
+    let _peer = listener.accept().unwrap();
+    let mut app = App::new(&ui, conn, Lang::Zh);
+    ui.set_mac(true);
+    ui.set_ready(true);
+    ui.set_page(10);
+    ui.set_function_app("org.test".into());
+    ui.show().unwrap();
+    let saved = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let dest = saved.clone();
+    ui.on_save_function(move |_, from, to| {
+        dest.borrow_mut().push((from.to_string(), to.to_string()))
+    });
+    let click = |label: &str| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .unwrap()
+            .invoke_accessible_default_action()
+    };
+    let weak = ui.as_weak();
+    ui.on_record_function(move |field| weak.unwrap().set_function_recording(field));
+    let capture = |shortcut: &str| RecordOutcome::Captured {
+        shortcut: shortcut.into(),
+    };
+    click("触发键 未设置");
+    assert_eq!(ui.get_function_recording(), 1);
+    app.finish_function(&ui, &capture("shift+f4"));
+    assert_eq!(ui.get_function_key_index(), 4);
+    assert!(ui.get_function_shift());
+    let shown = |label: &str| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .is_some()
+    };
+    assert!(shown("触发键 ⇧F4"));
+    click("目标键 标准功能键");
+    assert_eq!(ui.get_function_recording(), 2);
+    let prompt = || ElementHandle::find_by_accessible_label(&ui, "按下组合键…（Esc 取消）").next();
+    assert!(prompt().is_some());
+    app.finish_function(&ui, &RecordOutcome::Cancelled);
+    assert!(shown("目标键 标准功能键"));
+    assert!(prompt().is_none());
+    click("目标键 标准功能键");
+    app.finish_function(&ui, &capture("shift+cmd+right_bracket"));
+    assert!(prompt().is_none());
+    assert!(shown("目标键 ⇧⌘]"));
+    assert!(saved.borrow().is_empty());
+    click("保存规则");
+    assert_eq!(
+        saved.borrow()[0],
+        ("shift+F4".into(), "shift+cmd+right_bracket".into())
+    );
+    click("触发键 ⇧F4");
+    app.finish_function(&ui, &capture("f16"));
+    assert!(app.model.notice.take().is_some());
+    click("触发键 ⇧F4");
+    app.finish_function(&ui, &capture("cmd+a"));
+    assert_eq!(ui.get_function_key_index(), 4);
+    assert!(app.model.notice.is_some());
+    click("目标键 ⇧⌘]");
+    app.finish_function(&ui, &RecordOutcome::Cancelled);
+    assert_eq!(
+        ui.get_function_output_text().as_str(),
+        "shift+cmd+right_bracket"
+    );
+    click("▸ 手动设置");
+    let menu = combobox(&ui, "目标快捷键");
+    assert_eq!(menu.accessible_value().unwrap(), "自定义");
+    for _ in 0..4 {
+        menu.invoke_accessible_increment_action();
+    }
+    assert_eq!(ui.get_function_output_kind(), 5); // 自定义 → F16
+    ElementHandle::find_by_accessible_label(&ui, "⇧")
+        .last()
+        .unwrap()
+        .invoke_accessible_default_action();
+    click("目标键 ⇧F16");
+    assert_eq!(menu.accessible_value().unwrap(), "F16");
+    assert!(prompt().is_some());
+    app.finish_function(&ui, &RecordOutcome::Cancelled);
+    assert_eq!(menu.accessible_value().unwrap(), "F16");
+    assert!(ui.get_function_extra_shift());
+    click("▾ 手动设置");
+    assert!(shown("目标键 ⇧F16"));
+    click("▸ 手动设置");
+    assert_eq!(
+        combobox(&ui, "目标快捷键").accessible_value().unwrap(),
+        "F16"
+    );
+    assert!(ui.get_function_extra_shift());
+    click("保存规则");
+    assert_eq!(saved.borrow()[1], ("shift+F4".into(), "shift+F16".into()));
+    ui.set_page(0);
+    slint::platform::update_timers_and_animations();
+    ui.set_page(10);
+    slint::platform::update_timers_and_animations();
+    click("保存规则");
+    assert_eq!(saved.borrow()[2], ("shift+F4".into(), "shift+F16".into()));
+    click("目标键 ⇧F16");
+    app.finish_function(&ui, &capture("cmd+a"));
+    assert!(shown("目标键 ⌘A"));
+    ui.set_function_output_kind(2);
+    assert!(shown("目标键 F13"), "新目标不应继承旧目标的 Shift");
+    click("触发键 ⇧F4");
+    app.finish_function(&ui, &capture("f7"));
+    ui.set_function_output_kind(0);
+    assert!(shown("目标键 标准功能键"));
+    click("保存规则");
+    assert_eq!(saved.borrow()[3], ("F7".into(), "".into()));
+    click("触发键 F7");
+    ui.set_page(0);
+    app.page_changed();
+    assert_eq!(ui.get_function_recording(), 0);
+    ui.set_page(10);
+    app.finish_function(&ui, &capture("f1"));
+    assert_eq!(ui.get_function_key_index(), 7);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn function_capture_ipc_cancel_ignores_late_message() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = zh_window();
+    let endpoint = tabtile_ipc::endpoint_for(Path::new(&format!(
+        "function-ipc-test-{}",
+        std::process::id()
+    )));
+    let listener = tabtile_ipc::listen(&endpoint).unwrap();
+    let (send, received) = std::sync::mpsc::channel();
+    let conn = conn::start(
+        &endpoint,
+        move |msg| {
+            let _ = send.send(msg);
+        },
+        || {},
+    )
+    .unwrap();
+    let (mut tx, mut rx) = listener.accept().unwrap();
+    let mut app = App::new(&ui, conn, Lang::Zh);
+    assert!(matches!(
+        rx.recv::<ClientMsg>().unwrap(),
+        Some(ClientMsg::Hello { .. })
+    ));
+    app.on_msg(ServerMsg::Hello {
+        protocol: tabtile_ipc::PROTOCOL,
+    });
+    ui.set_page(10);
+    app.page_changed();
+    assert!(matches!(
+        rx.recv::<ClientMsg>().unwrap(),
+        Some(ClientMsg::GetState)
+    ));
+    app.record_function(2);
+    assert!(matches!(
+        rx.recv::<ClientMsg>().unwrap(),
+        Some(ClientMsg::RecordFunction { seq: 1 })
+    ));
+    assert!(app.model.waiting);
+    app.cancel_function();
+    assert!(matches!(
+        rx.recv::<ClientMsg>().unwrap(),
+        Some(ClientMsg::CancelRecord)
+    ));
+    tx.send(&ServerMsg::Recorded {
+        outcome: RecordOutcome::Captured {
+            shortcut: "shift+f16".into(),
+        },
+    })
+    .unwrap();
+    app.on_msg(received.recv_timeout(Duration::from_secs(2)).unwrap());
+    assert!(ui.get_function_output_text().is_empty());
+    assert_eq!(ui.get_function_recording(), 0);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn opening_quit_dialog_cancels_function_capture() {
+    let ui = function_window();
+    ui.show().unwrap();
+    let weak = ui.as_weak();
+    ui.on_record_function(move |field| weak.unwrap().set_function_recording(field));
+    ui.set_function_recording(2);
+    nav_item(&ui, "退出 TabTile").invoke_accessible_default_action();
+    assert_eq!(ui.get_function_recording(), 0);
+}
+
+#[test]
+fn function_entry_hidden_on_windows() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = zh_window();
+    ui.set_mac(false);
+    ui.set_ready(true);
+    ui.set_page(10);
+    ui.show().unwrap();
+    for label in ["应用功能键", "触发键 未设置", "目标键 标准功能键"] {
+        assert!(
+            i_slint_backend_testing::ElementHandle::find_by_accessible_label(&ui, label)
+                .next()
+                .is_none()
+        );
+    }
+}
+
 /// 侧栏在“自定义尺寸”之后有“显示器”，点它进入第 5 页并显示该页标题。
 #[test]
 fn nav_includes_displays_page() {
@@ -1189,23 +1832,53 @@ fn shortcut_field_delete_clears_when_focused() {
     assert_eq!(*cleared.borrow(), [0]);
 }
 
-/// 录制进行中，Delete、Backspace 和清除按钮都不清除。
+/// 布局快捷键与应用功能键共用键盘操作，录制中不能重复启动或清除。
 #[test]
-fn shortcut_field_delete_ignored_while_recording() {
+fn shortcut_field_keyboard_activation_and_recording_guard() {
     use i_slint_backend_testing::ElementHandle;
+    use slint::platform::{Key, WindowEvent};
     i_slint_backend_testing::init_no_event_loop();
     let ui = zh_window();
     let (rows, recorded, cleared) = bindings_fixture(&ui);
-    ElementHandle::find_by_accessible_label(&ui, "左半 ⌃⌥←")
-        .next()
-        .unwrap()
-        .mock_single_click(slint::platform::PointerEventButton::Left);
+    assert!(tab_to(&ui, "左半 ⌃⌥←"));
+    for key in [Key::Return, Key::Space, Key::Delete, Key::Backspace] {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressRepeated { text: key.into() });
+    }
+    assert!(recorded.borrow().is_empty(), "按键自动重复不应启动录制");
+    assert!(cleared.borrow().is_empty());
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Space.into(),
+    });
+    press_key(&ui, Key::Tab);
+    assert_ne!(focused_label(&ui).as_deref(), Some("左半 ⌃⌥←"));
+    press_key(&ui, Key::Backtab);
+    assert_eq!(focused_label(&ui).as_deref(), Some("左半 ⌃⌥←"));
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Space.into(),
+    });
+    assert!(recorded.borrow().is_empty(), "焦点离开时应取消启动");
+    ui.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Return.into(),
+    });
+    ui.window().dispatch_event(WindowEvent::KeyPressRepeated {
+        text: Key::Return.into(),
+    });
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Space.into(),
+    });
+    assert!(recorded.borrow().is_empty(), "松开启动键前不得启用系统录制");
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Return.into(),
+    });
     assert_eq!(*recorded.borrow(), [0]);
     let mut first = rows.row_data(0).unwrap();
     first.recording = true;
     rows.set_row_data(0, first);
-    press_key(&ui, slint::platform::Key::Delete);
-    press_key(&ui, slint::platform::Key::Backspace);
+    for key in [Key::Return, Key::Space, Key::Delete, Key::Backspace] {
+        press_key(&ui, key);
+    }
+    assert_eq!(*recorded.borrow(), [0]);
     ElementHandle::find_by_accessible_label(&ui, "清除")
         .next()
         .unwrap()
@@ -1369,6 +2042,8 @@ fn taken_shortcut_can_be_swapped_or_used_here() {
             update: Default::default(),
             displays: Vec::new(),
             hyper: Default::default(),
+            #[cfg(target_os = "macos")]
+            function_key_notice: None,
         }),
     };
     app.on_msg(state(None, &cfg));
@@ -1628,6 +2303,8 @@ fn switcher_scope_keyboard_keeps_focus() {
         update: Default::default(),
         displays: vec![],
         hyper: Default::default(),
+        #[cfg(target_os = "macos")]
+        function_key_notice: None,
     };
     with_app(|a| {
         a.on_msg(ServerMsg::State {
@@ -2464,6 +3141,8 @@ fn server_state_fills_update_row() {
         },
         displays: Vec::new(),
         hyper: Default::default(),
+        #[cfg(target_os = "macos")]
+        function_key_notice: None,
     };
     app.on_msg(ServerMsg::State {
         ack: None,
@@ -2524,6 +3203,8 @@ fn server_state_fills_hover_settings() {
             update: Default::default(),
             displays: Vec::new(),
             hyper: Default::default(),
+            #[cfg(target_os = "macos")]
+            function_key_notice: None,
         }),
     });
     assert!(ui.get_hover_enabled());
@@ -2579,6 +3260,8 @@ fn server_state_fills_custom_index() {
             update: Default::default(),
             displays: Vec::new(),
             hyper: Default::default(),
+            #[cfg(target_os = "macos")]
+            function_key_notice: None,
         }),
     });
     let titles: Vec<String> = ui
@@ -2659,6 +3342,8 @@ fn refresh_keeps_measured_custom_offsets() {
             update: Default::default(),
             displays: Vec::new(),
             hyper: Default::default(),
+            #[cfg(target_os = "macos")]
+            function_key_notice: None,
         }),
     };
     app.on_msg(state());
@@ -2947,6 +3632,8 @@ mod hyper {
                 update: Default::default(),
                 displays: Vec::new(),
                 hyper: HyperStatus::Active,
+                #[cfg(target_os = "macos")]
+                function_key_notice: None,
             }),
         });
         assert_eq!(ui.get_hyper_index(), 0);

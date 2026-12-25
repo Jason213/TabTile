@@ -1,0 +1,264 @@
+import { Button, CheckBox, LineEdit, Palette } from "std-widgets.slint";
+import { Divider, Group, PageHead, SectionTitle, SettingRow, TextButton, Theme } from "widgets.slint";
+import { PopupButton } from "popup_button.slint";
+import { ShortcutField, ShortcutRow, KeyCaps } from "shortcut_field.slint";
+
+export struct FunctionRow {
+    app: string, name: string, input: ShortcutRow, target: ShortcutRow, output: string,
+    key-index: int, ctrl: bool, alt: bool, shift: bool, cmd: bool,
+}
+
+// Cupertino 复选框勾选后会改变横向伸展方式，固定宽度以免相邻按键移位。
+component ModifierKey inherits CheckBox {
+    width: 40px;
+}
+
+component Modifiers inherits HorizontalLayout {
+    in property <bool> enabled;
+    in-out property <bool> shift <=> shift-key.checked;
+    in-out property <bool> ctrl <=> ctrl-key.checked;
+    in-out property <bool> alt <=> alt-key.checked;
+    in-out property <bool> cmd <=> cmd-key.checked;
+    spacing: 6px;
+    shift-key := ModifierKey { text: "⇧"; enabled: root.enabled; }
+    ctrl-key := ModifierKey { text: "⌃"; enabled: root.enabled; }
+    alt-key := ModifierKey { text: "⌥"; enabled: root.enabled; }
+    cmd-key := ModifierKey { text: "⌘"; enabled: root.enabled; }
+}
+
+export component FunctionKeysPage inherits VerticalLayout {
+    in property <bool> enabled;
+    in property <bool> hyper-enabled;
+    in property <string> notice;
+    property <bool> can-record: root.enabled && !root.hyper-enabled;
+    in property <[FunctionRow]> rows;
+    in-out property <string> app;
+    in-out property <string> name;
+    in property <int> recording;
+    callback record(int);
+    in-out property <int> key-index;
+    in-out property <bool> shift;
+    in-out property <bool> ctrl;
+    in-out property <bool> alt;
+    in-out property <bool> cmd;
+    in-out property <bool> extra-ctrl;
+    in-out property <bool> extra-alt;
+    in-out property <bool> extra-shift;
+    in-out property <bool> extra-cmd;
+    in-out property <int> output-kind;
+    in-out property <string> output-text;
+    pure callback shortcut(string) -> ShortcutRow;
+    callback set-output(string);
+    property <bool> manual;
+    // 0 表示未设置，1–12 与功能键编号一致。
+    property <[string]> inputs: [@tr("未设置"), "F1","F2","F3","F4","F5","F6","F7","F8","F9","F10","F11","F12"];
+    property <string> input: root.key-index == 0 ? ""
+        : root.prefix(root.ctrl, root.alt, root.shift, root.cmd) + root.inputs[root.key-index];
+    property <string> output: root.output-kind == 0 ? "" : root.output-kind == 1 ? root.output-text
+        : root.prefix(root.extra-ctrl, root.extra-alt, root.extra-shift, root.extra-cmd) + root.outputs[root.output-kind];
+    property <[string]> outputs: [@tr("标准功能键"), @tr("自定义"), "F13", "F14", "F15", "F16", "F17", "F18", "F19", "F20"];
+    property <ShortcutRow> trigger: root.shortcut(root.input);
+    property <ShortcutRow> target: root.shortcut(root.output);
+    property <bool> invalid-output: root.target.bound && root.target.keys.length == 0;
+    callback pick-running();
+    callback pick-file();
+    callback save(string, string, string);
+    callback remove(int);
+
+    pure function prefix(ctrl: bool, alt: bool, shift: bool, cmd: bool) -> string {
+        return (ctrl ? "ctrl+" : "") + (alt ? "alt+" : "") + (shift ? "shift+" : "") + (cmd ? "cmd+" : "");
+    }
+
+    function clear-input() {
+        root.key-index = 0;
+        root.shift = false; root.ctrl = false; root.alt = false; root.cmd = false;
+    }
+
+    function fill(r: FunctionRow) {
+        root.app = r.app; root.name = r.name; root.key-index = r.key-index;
+        root.shift = r.shift; root.ctrl = r.ctrl; root.alt = r.alt; root.cmd = r.cmd;
+        root.set-output(r.output);
+    }
+
+    spacing: 12px;
+    PageHead {
+        title: @tr("应用功能键");
+        subtitle: @tr("在指定应用中直接使用 F1–F12，无需按 Fn。切换应用后恢复原功能。");
+    }
+    if root.notice != "": Text {
+        text: root.notice;
+        accessible-role: text;
+        accessible-label: root.notice;
+        wrap: word-wrap; font-size: 13px; color: Theme.danger;
+    }
+    SectionTitle { text: @tr("添加或更新规则"); }
+    Group {
+        VerticalLayout {
+            padding-top: 12px;
+            padding-bottom: 12px;
+            spacing: 12px;
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: root.app == "" ? @tr("先选择一个应用") : root.name == "" ? root.app : root.name;
+                        overflow: elide;
+                        font-size: 14px;
+                    }
+                    if root.name != "": Text {
+                        text: root.app; overflow: elide; font-size: 11px;
+                        color: Palette.foreground.with-alpha(0.65);
+                    }
+                }
+                Button { text: @tr("运行中的应用"); enabled: root.enabled; clicked => { root.pick-running(); } }
+                Button { text: @tr("选择文件…"); enabled: root.enabled; clicked => { root.pick-file(); } }
+            }
+            VerticalLayout {
+                SettingRow {
+                    label: @tr("触发键");
+                    ShortcutField {
+                        label: @tr("触发键");
+                        key: root.trigger.bound ? root.trigger.key : root.inputs[0];
+                        keys: root.trigger.keys;
+                        bound: root.trigger.bound;
+                        enabled: root.can-record;
+                        recording: root.recording == 1;
+                        record => { root.record(1); }
+                        clear => { root.clear-input(); }
+                    }
+                }
+                SettingRow {
+                    label: @tr("目标键");
+                    ShortcutField {
+                        label: @tr("目标键");
+                        key: root.invalid-output ? @tr("快捷键无效")
+                            : root.target.bound ? root.target.key : root.outputs[0];
+                        keys: root.target.keys;
+                        bound: root.target.bound;
+                        enabled: root.can-record;
+                        recording: root.recording == 2;
+                        record => { root.record(2); }
+                        clear => { root.set-output(""); }
+                    }
+                }
+            }
+            // 草稿属于页面，收起时可以直接移除手动控件，不占空间也不参与 Tab 导航。
+            if root.manual: VerticalLayout {
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: @tr("触发键"); font-size: 13px; width: 62px; }
+                    PopupButton {
+                        name: @tr("功能键");
+                        model: root.inputs;
+                        current-index <=> root.key-index;
+                        selected(_) => { if root.key-index == 0 { root.clear-input(); } }
+                        enabled: root.enabled;
+                        width: 132px;
+                    }
+                    Modifiers {
+                        enabled: root.enabled && root.key-index != 0;
+                        shift <=> root.shift; ctrl <=> root.ctrl;
+                        alt <=> root.alt; cmd <=> root.cmd;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: @tr("目标键"); font-size: 13px; width: 62px; }
+                    PopupButton {
+                        name: @tr("目标快捷键");
+                        model: root.outputs;
+                        current-index <=> root.output-kind;
+                        enabled: root.enabled;
+                        width: 132px;
+                    }
+                    if root.output-kind == 1: LineEdit {
+                        horizontal-stretch: 1;
+                        min-width: 60px;
+                        text <=> root.output-text;
+                        enabled: root.enabled;
+                        placeholder-text: @tr("留空发送标准功能键");
+                    }
+                    if root.output-kind >= 2: Modifiers {
+                        enabled: root.enabled;
+                        shift <=> root.extra-shift; ctrl <=> root.extra-ctrl;
+                        alt <=> root.extra-alt; cmd <=> root.extra-cmd;
+                    }
+                    if root.output-kind != 1: Rectangle { horizontal-stretch: 1; }
+                }
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                TextButton {
+                    text: (root.manual ? "▾ " : "▸ ") + @tr("手动设置");
+                    enabled: root.enabled;
+                    clicked => { root.manual = !root.manual; }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Button {
+                    text: @tr("重置表单");
+                    enabled: root.enabled;
+                    clicked => { root.fill({}); }
+                }
+                Button {
+                    text: @tr("保存规则");
+                    enabled: root.enabled && root.app != "" && root.trigger.bound && !root.invalid-output;
+                    clicked => { root.save(root.app, root.input, root.output); }
+                }
+            }
+        }
+    }
+    if root.hyper-enabled: Text {
+        text: @tr("应用功能键已暂停。请在布局快捷键中关闭 TabTile 的 Hyper Key。");
+        wrap: word-wrap; font-size: 13px; color: Palette.foreground;
+    }
+    Text {
+        text: @tr("设置后，该键的其他组合保留修饰键并发送标准 F 键。");
+        font-size: 12px; wrap: word-wrap; color: Palette.foreground.with-alpha(0.7);
+    }
+    SectionTitle { text: @tr("已保存的规则"); }
+    if root.rows.length == 0: Text { text: @tr("尚未添加规则。"); color: Palette.foreground.with-alpha(0.6); }
+    if root.rows.length > 0: Group {
+        for r[i] in root.rows: VerticalLayout {
+            if i > 0: Divider {}
+            HorizontalLayout {
+                padding-top: 8px; padding-bottom: 8px; spacing: 6px;
+                Text {
+                    text: r.name != "" ? r.name : r.app;
+                    font-size: 14px;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                }
+                KeyCaps {
+                    keys: r.input.keys;
+                    width: max(112px, self.preferred-width);
+                    accessible-role: text;
+                    accessible-label: r.input.key;
+                }
+                Text { text: "→"; vertical-alignment: center; color: Palette.foreground.with-alpha(0.55); }
+                if r.target.bound: KeyCaps {
+                    keys: r.target.keys;
+                    width: max(132px, self.preferred-width);
+                    accessible-role: text;
+                    accessible-label: r.target.key;
+                }
+                if !r.target.bound: Text {
+                    text: @tr("标准功能键");
+                    width: 132px;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                Button {
+                    text: @tr("载入"); enabled: root.enabled;
+                    clicked => { root.fill(r); }
+                }
+                Button { text: @tr("删除"); enabled: root.enabled; clicked => { root.remove(i); } }
+            }
+        }
+    }
+}

@@ -1197,3 +1197,128 @@ msgstr "Move to the adjacent display"
 msgctxt "DisplaysPage"
 msgid "显示器 {}，主屏"
 msgstr "Display {}, main"
+
+#: ui/function_keys.slint:21
+msgctxt "FunctionKeysPage"
+msgid "应用功能键"
+msgstr "App Function Keys"
+
+#: ui/function_keys.slint:22
+msgctxt "FunctionKeysPage"
+msgid "在指定应用中直接使用 F1–F12，无需按 Fn。切换应用后恢复原功能。"
+msgstr "Use F1–F12 without Fn in the selected app. Switching away restores the original controls."
+
+#: ui/function_keys.slint:24
+msgctxt "FunctionKeysPage"
+msgid "添加或更新规则"
+msgstr "Add or update a rule"
+
+#: ui/function_keys.slint:36
+msgctxt "FunctionKeysPage"
+msgid "先选择一个应用"
+msgstr "Choose an app"
+
+#: ui/function_keys.slint:45
+msgctxt "FunctionKeysPage"
+msgid "运行中的应用"
+msgstr "Running apps"
+
+#: ui/function_keys.slint:46
+msgctxt "FunctionKeysPage"
+msgid "选择文件…"
+msgstr "Choose file…"
+
+#: ui/function_keys.slint:53
+msgctxt "FunctionKeysPage"
+msgid "功能键"
+msgstr "Function key"
+
+#: ui/function_keys.slint:68
+msgctxt "FunctionKeysPage"
+msgid "留空发送标准功能键"
+msgstr "Leave blank for the standard function key"
+
+#: ui/function_keys.slint:71
+msgctxt "FunctionKeysPage"
+msgid "保存规则"
+msgstr "Save rule"
+
+#: ui/function_keys.slint:87
+msgctxt "FunctionKeysPage"
+msgid "应用功能键已暂停。请在布局快捷键中关闭 TabTile 的 Hyper Key。"
+msgstr "App function keys are paused. Turn off TabTile Hyper Key in Layout Shortcuts."
+
+#: ui/function_keys.slint
+msgctxt "FunctionKeysPage"
+msgid "设置后，该键的其他组合保留修饰键并发送标准 F 键。"
+msgstr "Other combinations of the selected key send the standard F key with their modifiers."
+
+#: ui/function_keys.slint:90
+msgctxt "FunctionKeysPage"
+msgid "已保存的规则"
+msgstr "Saved rules"
+
+#: ui/function_keys.slint:91
+msgctxt "FunctionKeysPage"
+msgid "尚未添加规则。"
+msgstr "No rules yet."
+
+#: ui/function_keys.slint:100
+msgctxt "FunctionKeysPage"
+msgid "标准功能键"
+msgstr "Standard F key"
+
+#: ui/function_keys.slint:102
+msgctxt "FunctionKeysPage"
+msgid "载入"
+msgstr "Load"
+
+#: ui/function_keys.slint:109
+msgctxt "FunctionKeysPage"
+msgid "删除"
+msgstr "Delete"
+
+#: ui/app.slint
+msgctxt "AppWindow"
+msgid "应用功能键"
+msgstr "App Function Keys"
+
+#: ui/function_keys.slint
+msgctxt "FunctionKeysPage"
+msgid "触发键"
+msgstr "Input"
+
+#: ui/function_keys.slint
+msgctxt "FunctionKeysPage"
+msgid "目标键"
+msgstr "Output"
+
+#: ui/function_keys.slint
+msgctxt "FunctionKeysPage"
+msgid "手动设置"
+msgstr "Manual setup"
+
+#: ui/function_keys.slint
+msgctxt "FunctionKeysPage"
+msgid "快捷键无效"
+msgstr "Invalid shortcut"
+
+#: ui/function_keys.slint
+msgctxt "FunctionKeysPage"
+msgid "目标快捷键"
+msgstr "Output shortcut"
+
+#: ui/function_keys.slint
+msgctxt "FunctionKeysPage"
+msgid "自定义"
+msgstr "Custom"
+
+#: ui/function_keys.slint
+msgctxt "FunctionKeysPage"
+msgid "重置表单"
+msgstr "Reset form"
+
+#: ui/function_keys.slint
+msgctxt "FunctionKeysPage"
+msgid "未设置"
+msgstr "Unassigned"

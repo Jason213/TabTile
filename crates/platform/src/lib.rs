@@ -259,6 +259,13 @@ pub enum Event {
         shortcut: Option<tabtile_core::shortcut::Shortcut>,
         hyper: bool,
     },
+    /// macOS 应用功能键草稿的扩展输出。只在录入期间返回 F13–F20，不进入全局绑定表。
+    #[cfg(target_os = "macos")]
+    ExtendedFunctionRecorded {
+        token: u32,
+        modifiers: tabtile_core::shortcut::Mods,
+        number: u8,
+    },
     /// `request_tabs` 的结果，每次请求恰好一次。
     TabsRead(TabsReadData),
     /// `close_tab` 的结果，每次请求恰好一次。

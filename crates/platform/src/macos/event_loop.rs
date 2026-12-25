@@ -66,6 +66,14 @@ define_class!(
             }
         }
 
+        /// 检查键盘重连、安全输入与尚未完成的释放。
+        #[unsafe(method(functionKeysFired:))]
+        fn function_keys_fired(&self, _timer: &NSTimer) {
+            super::record::check_function_capture();
+            super::function_keys::check_releases();
+            refresh_function_keys();
+        }
+
         /// 会话期间窗口变化的合并定时器到点。
         #[unsafe(method(changesFired:))]
         fn changes_fired(&self, _timer: &NSTimer) {
@@ -113,12 +121,17 @@ define_class!(
         /// 屏幕锁定。
         #[unsafe(method(screenLocked:))]
         fn screen_locked(&self, _note: &NSNotification) {
+            super::function_keys::lock(true);
+            super::record::check_function_capture();
+            refresh_function_keys();
             dispatch(Event::ScreenLocked(true));
         }
 
         /// 屏幕解锁。
         #[unsafe(method(screenUnlocked:))]
         fn screen_unlocked(&self, _note: &NSNotification) {
+            super::function_keys::lock(false);
+            refresh_function_keys();
             dispatch(Event::ScreenLocked(false));
         }
 
@@ -166,6 +179,8 @@ define_class!(
         /// 在这里撤掉 Hyper Key 的键位映射，免得它留给登录窗口与其他账户。
         #[unsafe(method(applicationWillTerminate:))]
         fn will_terminate(&self, _note: &NSNotification) {
+            super::record::end();
+            super::function_keys::release();
             super::hyper::release();
         }
     }
@@ -178,7 +193,33 @@ thread_local! {
     static FOCUS_OBSERVER: RefCell<Option<CFRetained<AXObserver>>> = const { RefCell::new(None) };
     /// 事件循环的通知目标（供不经 `Control` 的平台代码设定时器）。
     static TARGET: RefCell<Option<Retained<AppTarget>>> = const { RefCell::new(None) };
+    static FUNCTION_TIMER: RefCell<Option<Retained<NSTimer>>> = const { RefCell::new(None) };
     static CHANGES_TIMER: RefCell<Option<Retained<NSTimer>>> = const { RefCell::new(None) };
+}
+
+pub(super) fn refresh_function_keys() {
+    let active = super::function_keys::reevaluate() || super::record::capturing_function();
+    FUNCTION_TIMER.with_borrow_mut(|timer| {
+        if !active {
+            if let Some(t) = timer.take() {
+                t.invalidate();
+            }
+        } else if timer.is_none() {
+            TARGET.with_borrow(|t| {
+                let Some(target) = t.as_ref() else { return };
+                // SAFETY: 主线程的目标对象实现 functionKeysFired:，失焦或退出时撤销定时器。
+                *timer = Some(unsafe {
+                    NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+                        1.0,
+                        target,
+                        sel!(functionKeysFired:),
+                        None,
+                        true,
+                    )
+                });
+            });
+        }
+    });
 }
 
 /// 通知里的 `NSRunningApplication`。
@@ -252,7 +293,13 @@ impl Control {
     /// 开始录制快捷键：下一次按下的非修饰键连同修饰键以 `Event::Recorded { token, .. }` 送回（至多一次）。
     /// 已在录制时先结束旧的；没有辅助功能权限时返回错误。
     pub fn begin_recording(&mut self, token: u32) -> Result<(), crate::PlatformError> {
-        super::record::begin(token)
+        super::record::begin(token, false)
+    }
+
+    /// 只在设置窗口前台把键盘顶行临时还原为 F 键，通过 Recorded 或 ExtendedFunctionRecorded 回报一次按键。
+    /// 录制取消、超时或失焦时撤销本次映射，调用者不应将结果注册为全局快捷键。
+    pub fn begin_function_recording(&mut self, token: u32) -> Result<(), crate::PlatformError> {
+        super::record::begin(token, true)
     }
 
     /// 结束录制；没有在录制时什么也不做。
@@ -381,7 +428,16 @@ impl Control {
                 p.hotkeys.len()
             ))
         );
+        if policy.is_some() && !super::function_keys::release() {
+            return false;
+        }
         super::hyper::set_policy(policy)
+    }
+
+    /// 规则为空时撤销本进程的键盘映射。仅在主线程更新。
+    pub fn set_function_keys(&mut self, rules: &[tabtile_core::function_keys::Rule]) {
+        super::function_keys::configure(rules);
+        refresh_function_keys();
     }
 
     pub fn set_switcher_policy(&mut self, policy: &SwitcherPolicy) {
@@ -486,6 +542,7 @@ fn on_front_app(app: &NSRunningApplication) {
         .map(|s| s.to_string())
         .unwrap_or_default();
     dispatch(Event::ForegroundApp(bundle));
+    refresh_function_keys();
     let pid = app.processIdentifier();
     super::hover::on_focus_changed(Some(pid), None);
     if !observe_focus(pid) {
@@ -691,7 +748,11 @@ pub fn run(handler: Box<dyn Handler>) {
     }
     windows::refresh_regular_apps();
     overlay::prewarm();
-    super::hyper::recover();
+    if super::function_keys::release() {
+        super::hyper::recover();
+    } else {
+        refresh_function_keys();
+    }
     dispatch(Event::Started);
     if !CONTROL.with_borrow(|c| c.as_ref().is_some_and(|c| c.quit)) {
         app.run();
@@ -705,7 +766,12 @@ pub fn run(handler: Box<dyn Handler>) {
         }
         *c = None;
     });
+    super::record::end();
     session::release_all();
+    if let Some(t) = FUNCTION_TIMER.with_borrow_mut(Option::take) {
+        t.invalidate();
+    }
+    super::function_keys::release();
     super::hyper::release();
     // SAFETY: 移除本函数添加的观察者。
     unsafe {

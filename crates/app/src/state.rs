@@ -50,6 +50,9 @@ pub trait SwitcherHost {
     fn set_hover_focus_policy(&mut self, policy: Option<tabtile_platform::HoverFocusSettings>);
     /// 请求屏幕录制权限（启动时某一套为缩略图且未授权；系统只在第一次弹窗）。
     fn request_screen_capture(&mut self);
+    /// macOS 前台应用功能键，空列表时解除映射。
+    #[cfg(target_os = "macos")]
+    fn set_function_keys(&mut self, rules: &[tabtile_core::function_keys::Rule]);
     /// 预热缩略图截取（启动时某一套为缩略图且已授权）。
     fn prewarm_thumbnails(&mut self);
 }
@@ -71,6 +74,11 @@ impl SwitcherHost for tabtile_platform::Control {
         tabtile_platform::Control::set_hover_focus_policy(self, policy);
     }
 
+    #[cfg(target_os = "macos")]
+    fn set_function_keys(&mut self, rules: &[tabtile_core::function_keys::Rule]) {
+        tabtile_platform::Control::set_function_keys(self, rules);
+    }
+
     fn request_screen_capture(&mut self) {
         tabtile_platform::request_screen_capture();
     }
@@ -84,6 +92,9 @@ impl SwitcherHost for tabtile_platform::Control {
 pub trait RecordHost {
     /// 开始录制，结果以 `Event::Recorded { token, .. }` 送回；建不了抓取时返回错误。
     fn begin_recording(&mut self, token: u32) -> Result<(), PlatformError>;
+    /// 在设置窗口前台录入应用功能键，结束时恢复顶行。
+    #[cfg(target_os = "macos")]
+    fn begin_function_recording(&mut self, token: u32) -> Result<(), PlatformError>;
     /// 结束录制（重复调用无副作用）。
     fn end_recording(&mut self);
 }
@@ -91,6 +102,11 @@ pub trait RecordHost {
 impl RecordHost for tabtile_platform::Control {
     fn begin_recording(&mut self, token: u32) -> Result<(), PlatformError> {
         tabtile_platform::Control::begin_recording(self, token)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn begin_function_recording(&mut self, token: u32) -> Result<(), PlatformError> {
+        tabtile_platform::Control::begin_function_recording(self, token)
     }
 
     fn end_recording(&mut self) {

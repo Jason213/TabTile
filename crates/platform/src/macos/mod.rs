@@ -5,6 +5,7 @@ mod ax;
 mod cmdtab;
 mod drag;
 mod event_loop;
+mod function_keys;
 mod hidmap;
 mod hidprop;
 mod hotkey;
@@ -28,6 +29,7 @@ mod wininfo;
 
 pub use apps::{app_from_path, app_name, running_apps};
 pub use event_loop::{Control, open_path, run};
+pub use function_keys::function_key_notice;
 pub use icons::{load_icons, parse_icon_stream, request_icons};
 pub use login::{login_item, set_login_item};
 pub use numbers::display_number_frames;

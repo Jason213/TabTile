@@ -130,6 +130,10 @@ impl Model {
         let msg = make(self.seq);
         self.unacked = true;
         self.record_note = None;
+        #[cfg(target_os = "macos")]
+        if matches!(msg, ClientMsg::RecordFunction { .. }) {
+            self.waiting = true;
+        }
         self.waiting |= matches!(
             msg,
             ClientMsg::Record { .. } | ClientMsg::Bind { .. } | ClientMsg::Import { .. }
@@ -1261,7 +1265,7 @@ pub fn import_preview(text: &str, windows: bool, lang: Lang) -> Result<ImportPre
             .filter(|(a, b)| (a.category() == Category::Displays) == displays && b.is_some())
             .count()
     };
-    let lines = vec![
+    let mut lines = vec![
         lang.layout_count(bound(false)),
         lang.custom_count(cfg.custom_sizes.len()),
         lang.display_count(cfg.display_shortcuts.iter().flatten().count() + bound(true)),
@@ -1270,11 +1274,19 @@ pub fn import_preview(text: &str, windows: bool, lang: Lang) -> Result<ImportPre
         lang.ignored_count(cfg.ignored_apps.len()),
         lang.hover_ignored_count(cfg.hover_focus.ignored_apps.len()),
     ];
+    if !cfg.function_keys.is_empty() {
+        let n = cfg.function_keys.len();
+        lines.push(match lang {
+            Lang::Zh => format!("应用功能键 {n} 条"),
+            Lang::En => format!("App function key rules: {n}"),
+        });
+    }
     let mut warnings = report.warnings_in(lang).to_vec();
     warnings.extend(
         cfg.exceptions
             .iter()
             .map(|e| e.app.as_str())
+            .chain(cfg.function_keys.iter().map(|r| r.app.as_str()))
             .chain(cfg.ignored_apps.iter().map(String::as_str))
             .chain(cfg.hover_focus.ignored_apps.iter().map(String::as_str))
             .filter(|id| id.to_lowercase().ends_with(".exe") != windows)
@@ -1302,6 +1314,46 @@ pub fn export_allowed(dest: &Path, config_path: &Path) -> Result<(), Label> {
         (Some(a), Some(b)) if a == b => Err(i18n::ACTIVE_EXPORT),
         _ => Ok(()),
     }
+}
+
+/// 编辑区和已保存规则共用键帽。F13–F20 仅可作输出，不属于布局快捷键的键集。
+pub fn function_keycaps(output: tabtile_core::function_keys::Output) -> Vec<String> {
+    use tabtile_core::function_keys::Output;
+    match output {
+        Output::Shortcut(sc) => sc.keycaps(true),
+        Output::Extended(m, n) => [(m.ctrl, "⌃"), (m.alt, "⌥"), (m.shift, "⇧"), (m.cmd, "⌘")]
+            .into_iter()
+            .filter(|(held, _)| *held)
+            .map(|(_, key)| key.to_owned())
+            .chain(std::iter::once(format!("F{n}")))
+            .collect(),
+    }
+}
+
+/// 同一应用和输入组合只有一条规则，再次保存修改输出。
+pub fn save_function(cfg: &mut Config, app: &str, input: &str, output: &str) -> Result<(), Label> {
+    let rule = tabtile_core::function_keys::Rule::new(app, input, output).ok_or(Label {
+        zh: "请检查应用、功能键和目标快捷键，例如 ctrl+alt+shift+down。",
+        en: "Check the app, function key and output shortcut, for example ctrl+alt+shift+down.",
+    })?;
+    if let Some(old) = cfg
+        .function_keys
+        .iter_mut()
+        .find(|old| old.same_input(&rule))
+    {
+        *old = rule;
+    } else {
+        cfg.function_keys.push(rule);
+    }
+    Ok(())
+}
+
+pub fn remove_function(cfg: &mut Config, index: usize) -> Result<(), Label> {
+    if index >= cfg.function_keys.len() {
+        return Err(i18n::NO_TARGET);
+    }
+    cfg.function_keys.remove(index);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1337,7 +1389,26 @@ mod tests {
             update: Default::default(),
             displays: Vec::new(),
             hyper: Default::default(),
+            #[cfg(target_os = "macos")]
+            function_key_notice: None,
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn capture_blocks_edits_until_its_ack() {
+        let mut m = ready();
+        let out = Sent::default();
+        m.request(&out, |seq| ClientMsg::RecordFunction { seq });
+        assert!(m.waiting && m.edit(&out, |_| Ok(())).is_err());
+        m.on_state(None, state(&Config::default(), false));
+        assert!(m.waiting);
+        m.on_state(Some(m.seq), state(&Config::default(), false));
+        assert!(!m.waiting);
+        assert!(matches!(
+            &out.0.borrow()[..],
+            [ClientMsg::RecordFunction { seq: 1 }]
+        ));
     }
 
     fn ready() -> Model {
@@ -2034,6 +2105,25 @@ mod tests {
             );
         }
         assert_eq!(cfg.switcher.show_delay_ms, 2000);
+    }
+
+    #[test]
+    fn function_keys_edit_only_the_exact_input() {
+        let mut c = Config::default();
+        save_function(&mut c, "a", "F4", "").unwrap();
+        save_function(&mut c, "a", "Shift+F4", "shift+f16").unwrap();
+        save_function(&mut c, "b", "f4", "").unwrap();
+        save_function(&mut c, "A", "F4", "f16").unwrap();
+        assert!(save_function(&mut c, "a", "F4", "invalid").is_err());
+        assert_eq!(c.function_keys.len(), 3);
+        assert_eq!(c.function_keys[0].to.to_string(), "f16");
+        assert_eq!(c.function_keys[1].to.to_string(), "shift+f16");
+        assert!(c.function_keys[2].standard());
+        assert!(remove_function(&mut c, 3).is_err());
+        remove_function(&mut c, 0).unwrap();
+        assert_eq!(c.function_keys.len(), 2);
+        let preview = import_preview(&to_value(&c).to_string(), false, Lang::Zh).unwrap();
+        assert_eq!(preview.lines.last().unwrap(), "应用功能键 2 条");
     }
 
     #[test]

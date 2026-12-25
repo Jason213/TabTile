@@ -107,7 +107,8 @@ export component ShortcutField inherits VerticalLayout {
     in property <bool> clearable: true;
     callback record();
     callback clear();
-    property <bool> can-clear: root.enabled && root.bound && root.clearable && !root.recording;
+    property <bool> can-activate: root.enabled && !root.recording;
+    property <bool> can-clear: root.can-activate && root.bound && root.clearable;
     spacing: 3px;
     alignment: center;
     HorizontalLayout {
@@ -123,8 +124,9 @@ export component ShortcutField inherits VerticalLayout {
             border-radius: 7px;
             accessible-role: button;
             accessible-label: root.label == "" ? root.key : root.label + " " + root.key;
+            accessible-enabled: root.can-activate;
             accessible-action-default => {
-                if (root.enabled && !root.recording) { root.record(); }
+                if (root.can-activate) { root.record(); }
             }
             background: root.recording ? Theme.accent.with-alpha(0.08) : root.bound ? Theme.card : transparent;
             border-width: root.recording ? 1.5px : root.bound ? 1px : 0px;
@@ -147,33 +149,60 @@ export component ShortcutField inherits VerticalLayout {
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
-            if !root.recording && root.bound: KeyCaps { keys: root.keys; }
-            if !root.recording && !root.bound: Text {
+            if !root.recording && root.bound && root.keys.length > 0: KeyCaps {
+                keys: root.keys;
+                // 只在长组合可能挡住清除按钮时左移，悬停前后保持位置不变。
+                width: self.preferred-width;
+                height: parent.height;
+                spacing: root.clearable && root.keys.length >= 5 ? 2px : 3px;
+                x: min((parent.width - self.width) / 2,
+                    root.clearable ? max(0px, clear-button.x - 2px - self.width) : parent.width);
+            }
+            if !root.recording && (!root.bound || root.keys.length == 0): Text {
                 text: root.key;
                 font-size: 12px;
-                color: Palette.foreground.with-alpha(0.45);
+                color: root.bound ? Palette.foreground : Palette.foreground.with-alpha(0.45);
+                overflow: elide;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
             focus := FocusScope {
                 enabled: root.enabled || root.recording;
+                // 松开启动键后再装系统钩子，避免长按时把自动重复录成快捷键。
+                property <string> activation-key;
+                property <bool> can-start: self.has-focus && root.can-activate;
+                changed can-start => {
+                    if (!self.can-start) { self.activation-key = ""; }
+                }
                 key-pressed(event) => {
+                    if (root.can-activate && (event.text == " " || event.text == Key.Return)) {
+                        if (!event.repeat) { self.activation-key = event.text; }
+                        return accept;
+                    }
                     if ((event.text == Key.Delete || event.text == Key.Backspace) && root.can-clear) {
-                        root.clear();
+                        if (!event.repeat) { root.clear(); }
+                        return accept;
+                    }
+                    reject
+                }
+                key-released(event) => {
+                    if (self.activation-key != "" && event.text == self.activation-key) {
+                        self.activation-key = "";
+                        if (self.can-start) { root.record(); }
                         return accept;
                     }
                     reject
                 }
             }
             hover := TouchArea {
-                enabled: root.enabled && !root.recording;
+                enabled: root.can-activate;
                 mouse-cursor: pointer;
                 clicked => {
                     focus.focus();
                     root.record();
                 }
             }
-            Rectangle {
+            clear-button := Rectangle {
                 property <bool> shown: root.can-clear && (hover.has-hover || x-touch.has-hover || focus.has-focus);
                 x: parent.width - self.width - 5px;
                 y: (parent.height - self.height) / 2;
@@ -183,6 +212,7 @@ export component ShortcutField inherits VerticalLayout {
                 opacity: self.shown ? 1 : 0;
                 accessible-role: button;
                 accessible-label: @tr("清除");
+                accessible-enabled: root.can-clear;
                 accessible-action-default => {
                     if (root.can-clear) { root.clear(); }
                 }

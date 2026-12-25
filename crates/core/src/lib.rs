@@ -6,6 +6,7 @@ pub mod binding;
 pub mod config;
 pub mod custom;
 pub mod drag;
+pub mod function_keys;
 pub mod geometry;
 pub mod hover_focus;
 pub mod hyper;

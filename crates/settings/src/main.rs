@@ -19,6 +19,7 @@ use tabtile_core::app_info::{REPO_URL, releases_url};
 use tabtile_core::binding::{BindingTarget, binding, set_binding_localized as set_binding};
 use tabtile_core::config::{Config, Language, to_json_string};
 use tabtile_core::custom::{CustomSize, TargetDisplay};
+use tabtile_core::function_keys::{Output, ROW, Rule};
 use tabtile_core::hyper::{HyperKey, HyperRelay, TapAction};
 use tabtile_core::i18n::{self, Label, Lang};
 use tabtile_core::layout::RepeatMode;
@@ -88,19 +89,21 @@ struct App {
     delay_text: RefCell<FieldText>,
 }
 
-/// 例外应用页的两张表。
+/// 共用应用选择器的不同用途。
 #[derive(Clone, Copy)]
 enum Table {
     Exceptions,
     Ignored,
     HoverIgnored,
+    FunctionKeys,
 }
 
-/// 界面传来的表编号：0 为切换例外，1 为布局忽略，2 为悬停聚焦忽略。
+/// 界面传来的表编号：0 为切换例外，1 为布局忽略，2 为悬停聚焦忽略，3 为应用功能键。
 fn table(t: i32) -> Table {
     match t {
         1 => Table::Ignored,
         2 => Table::HoverIgnored,
+        3 => Table::FunctionKeys,
         _ => Table::Exceptions,
     }
 }
@@ -204,6 +207,8 @@ impl App {
             ServerMsg::Recorded { outcome } => {
                 self.select_new_set = self.model.recording == Some(BindingTarget::NewSwitcherSet)
                     && matches!(outcome, RecordOutcome::Saved { .. });
+                #[cfg(target_os = "macos")]
+                self.finish_function(&ui, &outcome);
                 self.model.on_recorded(&outcome);
             }
             ServerMsg::Raise { page } => {
@@ -329,11 +334,19 @@ impl App {
     fn add_app(&mut self, id: &str) {
         let id = id.to_owned();
         let table = self.pick_for;
+        if matches!(table, Table::FunctionKeys) {
+            if let Some(ui) = self.ui.upgrade() {
+                ui.set_function_app(id.clone().into());
+                ui.set_function_name(self.app_name(&id).into());
+            }
+            return;
+        }
         self.edit(move |c| {
             let added = match table {
                 Table::Exceptions => add_exception(c, &id),
                 Table::Ignored => add_ignored(c, &id),
                 Table::HoverIgnored => add_hover_ignored(c, &id),
+                Table::FunctionKeys => unreachable!(),
             };
             if added { Ok(()) } else { Err(i18n::APP_LISTED) }
         });
@@ -367,15 +380,94 @@ impl App {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    fn record_function(&mut self, field: i32) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if field == 0 {
+            self.cancel_function();
+        } else if matches!(field, 1 | 2) && ui.get_page() == 10 && !self.model.waiting {
+            self.model.notice = None;
+            ui.set_function_recording(field);
+            self.model
+                .request(&self.conn, |seq| ClientMsg::RecordFunction { seq });
+            self.refresh(&ui);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn cancel_function(&self) {
+        if let Some(ui) = self.ui.upgrade()
+            && ui.get_function_recording() != 0
+        {
+            ui.set_function_recording(0);
+            self.conn.send(&ClientMsg::CancelRecord);
+        }
+    }
+
+    /// 录入只改表单。失焦、切页或取消后，不再接受已经在途的结果。
+    #[cfg(target_os = "macos")]
+    fn finish_function(&mut self, ui: &AppWindow, outcome: &RecordOutcome) {
+        let field = ui.get_function_recording();
+        ui.set_function_recording(0);
+        if field == 0 || ui.get_page() != 10 {
+            return;
+        }
+        match outcome {
+            RecordOutcome::Captured { shortcut } if field == 2 => {
+                ui.invoke_fill_function_output(shortcut.as_str().into());
+            }
+            RecordOutcome::Captured { shortcut } => {
+                let parsed = shortcut
+                    .parse::<tabtile_core::shortcut::Shortcut>()
+                    .ok()
+                    .and_then(|sc| Some((sc, function_index(sc.key)?)));
+                let Some((sc, index)) = parsed else {
+                    self.model.on_error(
+                        Label {
+                            zh: "触发键请选择 F1–F12，可同时按住修饰键。",
+                            en: "Choose F1–F12 with optional modifiers for the input.",
+                        }
+                        .text(self.model.lang)
+                        .into(),
+                    );
+                    return;
+                };
+                ui.set_function_key_index(index);
+                ui.set_function_ctrl(sc.mods.ctrl);
+                ui.set_function_alt(sc.mods.alt);
+                ui.set_function_shift(sc.mods.shift);
+                ui.set_function_cmd(sc.mods.cmd);
+            }
+            RecordOutcome::Rejected { reason, .. } => self.model.on_error(reason.clone()),
+            _ => {}
+        }
+    }
+
     /// 页面切换后（推迟到下一轮事件循环执行）：进行中的录制是在别的页开始的，就取消它——录制框在离开的页面上，
     /// 用户已看不到录制提示，下一次组合键不能悄悄写进那一页的设置；在当前页刚开始的录制（切页后、本回调执行前）
     /// 保留。再按当前页同步各屏编号角标。
     fn page_changed(&mut self) {
         let page = self.ui.upgrade().map_or(-1, |ui| ui.get_page());
+        #[cfg(target_os = "macos")]
+        if page != 10 {
+            self.cancel_function();
+        } else if let Some(ui) = self.ui.upgrade() {
+            self.refresh_function_rows(&ui);
+            self.request_function_state();
+        }
         if self.model.recording.is_some() && page != self.record_page {
             self.conn.send(&ClientMsg::CancelRecord);
         }
         self.sync_page();
+    }
+
+    /// 目标应用激活后才知道映射结果。打开此页或切回窗口时刷新，避免常驻轮询。
+    #[cfg(target_os = "macos")]
+    fn request_function_state(&self) {
+        if self.hello == Some(Hello::Ok) && self.ui.upgrade().is_some_and(|ui| ui.get_page() == 10)
+        {
+            self.conn.send(&ClientMsg::GetState);
+        }
     }
 
     /// 按当前页同步各屏编号角标：停在显示器页（第 5 页）且版本握手已完成时请常驻程序显示编号，并立即取一次状态
@@ -714,6 +806,20 @@ impl App {
             ui.set_display_rows(model);
         }
         self.refresh_switcher(ui, mac);
+        if mac {
+            ui.set_function_count(m.cfg.function_keys.len() as i32);
+            #[cfg(target_os = "macos")]
+            ui.set_function_notice(
+                state
+                    .function_key_notice
+                    .as_deref()
+                    .unwrap_or_default()
+                    .into(),
+            );
+            if ui.get_page() == 10 {
+                self.refresh_function_rows(ui);
+            }
+        }
         let exceptions: Vec<AppRow> = m
             .cfg
             .exceptions
@@ -752,6 +858,19 @@ impl App {
             .collect();
         ui.set_hover_ignored_rows(ModelRc::new(VecModel::from(hover_ignored)));
         ui.set_config_path(state.config_path.clone().into());
+    }
+
+    fn refresh_function_rows(&self, ui: &AppWindow) {
+        let rules: Vec<FunctionRow> = self
+            .model
+            .cfg
+            .function_keys
+            .iter()
+            .map(|rule| function_row(rule, self.app_name(&rule.app)))
+            .collect();
+        if let Some(model) = sync_rows(&ui.get_function_rows(), rules) {
+            ui.set_function_rows(model);
+        }
     }
 
     /// 布局快捷键页顶部的 Hyper Key 设置组与确认框。确认框打开期间下拉显示正在询问的选择，不被刷新弹回原值。
@@ -1237,9 +1356,58 @@ fn show_import(ui: &AppWindow, p: &ImportPreview) {
     ui.set_import_warnings(texts(&p.warnings));
 }
 
+// 第 0 项留给「未设置」，录入和载入都按 F 键编号选中菜单项。
+fn function_index(key: tabtile_core::shortcut::Key) -> Option<i32> {
+    ROW.iter().position(|&k| k == key).map(|i| i as i32 + 1)
+}
+
+fn function_row(rule: &Rule, name: String) -> FunctionRow {
+    let mods = rule.from.mods;
+    let (target, output) = if rule.standard() {
+        (ShortcutRow::default(), slint::SharedString::default())
+    } else {
+        (function_shortcut(rule.to), rule.to.to_string().into())
+    };
+    FunctionRow {
+        app: rule.app.clone().into(),
+        name: name.into(),
+        input: function_shortcut(Output::Shortcut(rule.from)),
+        target,
+        output,
+        key_index: function_index(rule.from.key).unwrap_or_default(),
+        ctrl: mods.ctrl,
+        alt: mods.alt,
+        shift: mods.shift,
+        cmd: mods.cmd,
+    }
+}
+
+fn function_shortcut(output: Output) -> ShortcutRow {
+    let keys = model::function_keycaps(output);
+    ShortcutRow {
+        key: keys.concat().into(),
+        keys: keycaps_model(&keys),
+        bound: true,
+        ..Default::default()
+    }
+}
+
 /// 创建带最新发布页地址的设置窗口，初始化失败时返回平台错误。
 fn new_window() -> Result<AppWindow, slint::PlatformError> {
     let ui = AppWindow::new()?;
+    ui.on_function_shortcut(|value| {
+        if value.trim().is_empty() {
+            return ShortcutRow::default();
+        }
+        match Output::parse(&value) {
+            Some(output) => function_shortcut(output),
+            // 非空但没有合法键帽的草稿仍可清除，界面提示无效并禁止保存。
+            None => ShortcutRow {
+                bound: true,
+                ..Default::default()
+            },
+        }
+    });
     ui.set_releases_url(releases_url().into());
     ui.set_repo_url(REPO_URL.into());
     Ok(ui)
@@ -1617,6 +1785,18 @@ fn main() -> Result<(), slint::PlatformError> {
             a.edit(|c| set_show_delay(c, &text));
         })
     });
+    #[cfg(target_os = "macos")]
+    ui.on_record_function(|field| with_app(|a| a.record_function(field)));
+    ui.on_save_function(|app, input, output| {
+        with_app(|a| a.edit(|cfg| model::save_function(cfg, &app, &input, &output)))
+    });
+    ui.on_remove_function(|i| {
+        with_app(|a| {
+            if let Ok(i) = usize::try_from(i) {
+                a.edit(|cfg| model::remove_function(cfg, i));
+            }
+        });
+    });
     ui.on_add_running(|t| {
         with_app(|a| {
             a.pick_for = table(t);
@@ -1798,7 +1978,7 @@ fn main() -> Result<(), slint::PlatformError> {
         timer
     };
     // 窗口事件钩子只能注册一个（后注册的会替换先注册的），以下两件事都在这里处理：
-    // 1. 录制中窗口失焦：取消录制（常驻进程也会因前台变化自行结束，两者重复无害）。
+    // 1. 窗口失焦时取消录制，重新获得焦点时刷新应用功能键提示。
     // 2. 关闭窗口的惯用快捷键：macOS ⌘W，Windows Ctrl+W（Alt+F4 由系统提供）。放在窗口事件层而不放在界面的
     //    FocusScope 里：弹层关闭后界面可能没有焦点元素，按键就无处投递。
     {
@@ -1813,7 +1993,15 @@ fn main() -> Result<(), slint::PlatformError> {
         let mut mods = ModifiersState::empty();
         ui.window().on_winit_window_event(move |_, event| {
             match event {
+                #[cfg(target_os = "macos")]
+                WindowEvent::Focused(true) => {
+                    slint::Timer::single_shot(Duration::ZERO, || {
+                        with_app(|a| a.request_function_state())
+                    });
+                }
                 WindowEvent::Focused(false) => with_app(|a| {
+                    #[cfg(target_os = "macos")]
+                    a.cancel_function();
                     if a.model.recording.is_some() {
                         a.conn.send(&ClientMsg::CancelRecord);
                     }

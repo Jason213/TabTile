@@ -26,6 +26,9 @@ pub trait SettingsOps {
     fn settings_running(&self, pid: u32) -> bool;
     /// 平台上报的 Hyper Key 拦截层状态。
     fn hyper_health(&self) -> tabtile_platform::HyperStatus;
+    /// 仅在主线程查询。返回最近一次键盘映射的提示，不写入设备或修改配置。
+    #[cfg(target_os = "macos")]
+    fn function_key_notice(&self, lang: Lang) -> Option<String>;
 }
 
 /// 真实的平台操作。
@@ -54,6 +57,11 @@ impl SettingsOps for RealSettingsOps {
 
     fn hyper_health(&self) -> tabtile_platform::HyperStatus {
         tabtile_platform::hyper_health()
+    }
+
+    #[cfg(target_os = "macos")]
+    fn function_key_notice(&self, lang: Lang) -> Option<String> {
+        tabtile_platform::function_key_notice(lang)
     }
 
     fn login_item(&self) -> Result<LoginItem, PlatformError> {
