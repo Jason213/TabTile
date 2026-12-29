@@ -66,6 +66,11 @@ struct Recording {
 /// 设置进程所在应用的标识：macOS 与常驻进程同一个应用包，Windows 为设置程序的 exe。前台变为它们时不取消录制。
 const SETTINGS_APPS: [&str; 2] = [APP_ID, "tabtile-settings.exe"];
 
+/// macOS 点通知后可能附带一次重新打开请求。按单调毫秒时钟判断是否在点击后两秒内。
+fn reopen_follows_notice(clicked_ms: Option<u64>, now_ms: u64) -> bool {
+    clicked_ms.is_some_and(|at| now_ms.saturating_sub(at) <= 2_000)
+}
+
 /// 按配置解析本次生效的语言。显式偏好无需读取系统语言。
 fn configured_language(pref: Language) -> Lang {
     let preferred = if pref == Language::System {
@@ -115,6 +120,8 @@ pub struct AppHandler {
     unreadable_backup: Option<PathBuf>,
     /// 每天检查一次新版本（记录在配置文件旁的 `update.json`）。
     updater: Updater,
+    /// 最近一次更新通知的点击时刻，只供下一次重新打开请求判断。
+    notice_click_ms: Option<u64>,
 }
 
 impl AppHandler {
@@ -154,6 +161,7 @@ impl AppHandler {
             unreadable: None,
             unreadable_backup: None,
             updater,
+            notice_click_ms: None,
         }
     }
 
@@ -229,12 +237,15 @@ impl AppHandler {
             .notify_if_new(self.cfg.update_check, self.state.lang, host);
     }
 
-    /// 处理检查、打开与安装更新的事件，其余事件原样返回。`now` 为 Unix 秒。
+    /// 处理更新事件及系统的重新打开请求，其余事件原样返回。
+    /// `now` 为每日检查使用的 Unix 秒，`now_ms` 为通知点击与重新打开共用的单调毫秒时钟。
     /// 版本或入口发生变化时把 `refresh` 置为 true，同步菜单与设置窗口。
     fn update_event(
         &mut self,
         event: Event,
         now: u64,
+        now_ms: u64,
+        sops: &impl SettingsOps,
         host: &mut (impl MenuHost + SwitcherUi),
         refresh: &mut bool,
     ) -> Option<Event> {
@@ -248,11 +259,22 @@ impl AppHandler {
             }
             Event::UpdateNoticeDone(settled) => self.updater.on_notice_done(settled),
             Event::UpdateNoticeClicked(url) => {
+                self.notice_click_ms = Some(now_ms);
                 *refresh |=
                     self.updater
                         .open_notice(self.cfg.update_check, &url, self.state.lang, host);
             }
             Event::UpdateSkipped(version) => *refresh |= self.updater.on_skipped(&version),
+            Event::Reopen if reopen_follows_notice(self.notice_click_ms.take(), now_ms) => {
+                log::info!("app: 忽略点击更新通知附带的重新打开请求");
+            }
+            Event::Reopen => {
+                log::info!("app: reopen");
+                if let Err(e) = self.open_settings(sops, None) {
+                    let lang = self.state.notification_lang();
+                    host.notify(&lang.open_failed(e.get(lang)));
+                }
+            }
             Event::QuitForUpdate => host.quit(),
             Event::Menu {
                 id: MENU_UPDATE, ..
@@ -479,12 +501,18 @@ impl Handler for AppHandler {
     /// 在主线程派发平台事件，按处理结果通过 `ctl` 同步菜单并通知设置窗口。
     fn handle(&mut self, event: Event, ctl: &mut Control) {
         let mut refresh_menu = false;
+        let now_ms = tabtile_platform::now_ms();
         // 检查新版本与切换器消费了的事件（返回 None）同样经过下面的菜单统一出口。
         let event = self
-            .update_event(event, unix_now(), ctl, &mut refresh_menu)
-            .and_then(|e| {
-                self.switcher_event(e, tabtile_platform::now_ms(), &RealSwitcherOps, ctl)
-            });
+            .update_event(
+                event,
+                unix_now(),
+                now_ms,
+                &RealSettingsOps,
+                ctl,
+                &mut refresh_menu,
+            )
+            .and_then(|e| self.switcher_event(e, now_ms, &RealSwitcherOps, ctl));
         if let Some(event) = event {
             match event {
                 Event::Started => {
@@ -538,13 +566,6 @@ impl Handler for AppHandler {
                     )
                 }
                 Event::FocusChanged(key) => self.focus_changed(key, ctl),
-                Event::Reopen => {
-                    log::info!("app: reopen");
-                    if let Err(e) = self.open_settings(&RealSettingsOps, None) {
-                        let lang = self.state.notification_lang();
-                        ctl.notify(&lang.open_failed(e.get(lang)));
-                    }
-                }
                 Event::IpcWake => self.drain(&RealSwitcherOps, &RealSettingsOps, ctl),
                 Event::Recorded {
                     token,
@@ -580,6 +601,7 @@ impl Handler for AppHandler {
                 | Event::UpdateNoticeDone(_)
                 | Event::UpdateNoticeClicked(_)
                 | Event::UpdateSkipped(_)
+                | Event::Reopen
                 | Event::QuitForUpdate
                 | Event::SwitcherOpen { .. }
                 | Event::SessionKey { .. }
@@ -2453,12 +2475,19 @@ mod ipc_tests {
             self.event_at(e, 0);
         }
 
-        /// 同 `event`，切换器的处理时刻为 `now_ms`。两级都不消费的事件视为用错了测试入口。
+        /// 同 `event`，通知、重新打开与切换器使用指定的单调毫秒时刻 `now_ms`。
         fn event_at(&mut self, e: Event, now_ms: u64) {
             let mut refresh = false;
             let rest = self
                 .h
-                .update_event(e, UPDATE_NOW, &mut self.host, &mut refresh)
+                .update_event(
+                    e,
+                    UPDATE_NOW,
+                    now_ms,
+                    &self.sops,
+                    &mut self.host,
+                    &mut refresh,
+                )
                 .and_then(|e| self.h.switcher_event(e, now_ms, &self.ops, &mut self.host));
             if let Some(e) = rest {
                 panic!("不是检查新版本或切换器的事件：{e:?}");
@@ -2663,6 +2692,37 @@ mod ipc_tests {
         ));
         assert_eq!(update_label(&r), None);
         assert_eq!(r.host.update_notices.len(), 1);
+    }
+
+    /// 通知点击附带的第一次重新打开不应让设置窗口盖住更新窗口，再次打开应正常启动设置。
+    #[test]
+    fn reopen_right_after_notice_click_is_ignored_once() {
+        let mut r = update_rig("reopen-notice");
+        r.event_at(
+            Event::UpdateNoticeClicked(r.host.update_notices[0].1.clone()),
+            10_000,
+        );
+        assert_eq!(r.host.updater_opens, [Lang::Zh]);
+        r.event_at(Event::Reopen, 10_500);
+        assert!(r.sops.spawned.borrow().is_empty());
+        r.event_at(Event::Reopen, 10_501);
+        assert_eq!(r.sops.spawned.borrow().as_slice(), ["ep-test"]);
+    }
+
+    /// 没点通知时重新打开会启动设置，点击超过两秒后重新打开会把已有设置窗口置前。
+    #[test]
+    fn reopen_without_notice_click_opens_settings() {
+        let mut r = update_rig("reopen-normal");
+        r.event_at(Event::Reopen, 100);
+        assert_eq!(r.sops.spawned.borrow().as_slice(), ["ep-test"]);
+        r.hello(1, Role::Settings);
+        r.sent();
+        r.event_at(
+            Event::UpdateNoticeClicked(r.host.update_notices[0].1.clone()),
+            10_000,
+        );
+        r.event_at(Event::Reopen, 12_001);
+        assert_eq!(r.sent(), vec![(1, ServerMsg::Raise { page: None })]);
     }
 
     /// 跳过后再点已送达的旧通知，只打开通知自己的发布页。

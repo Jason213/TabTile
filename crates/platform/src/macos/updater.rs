@@ -51,7 +51,7 @@ define_class!(
             NSString::from_str(&appcast_url("macos"))
         }
 
-        /// 按用户选择的更新项记录版本，不使用每日检查缓存的标签。
+        /// 记录更新窗口里显示的版本，不使用每日检查缓存的标签。
         #[unsafe(method(updater:userDidMakeChoice:forUpdate:state:))]
         fn user_choice(&self, _updater: &AnyObject, choice: isize, item: &AnyObject, _state: &AnyObject) {
             // SAFETY: 此回调的更新项为 SUAppcastItem，versionString 返回非空 NSString。
