@@ -52,6 +52,14 @@ TabTile 用快捷键排布窗口，并在各个窗口之间切换，macOS 与 Wi
 
 TabTile 运行后，从菜单栏或系统托盘打开设置。如果隐藏了图标，再次打开 TabTile 即可进入设置。
 
+### 升级 TabTile
+
+**使用 1.1.6 及更早版本时，需要先手动升级一次。** 请从 [Releases](https://github.com/Jason213/TabTile/releases) 下载最新的安装程序或磁盘映像。Windows 免安装 zip 版每次都需要手动升级，先退出 TabTile，解压新版本后再启动。
+
+使用 macOS 版或 Windows 安装版时，点更新通知、菜单里的更新项，或“设置 → 关于”里的“安装更新”。在更新窗口里查看版本说明，确认下载和安装。macOS 上的 Sparkle 和 Windows 上的 WinSparkle 会在安装前验证更新包的 Ed25519 签名。更新成功后，TabTile 会自动重新打开。
+
+跳过某个版本后，出现更新的版本才会再次提醒。想手动下载时，在“关于”页点“安装更新”旁的“查看下载页”。未显示新版本时，点“检查新版本”会打开最新发布页。应用内更新不可用时（包括用 `--config` 启动时），更新入口会直接打开下载页。
+
 ## macOS 授权
 
 - **辅助功能**：管理窗口和启用快捷键都需要这项权限。首次打开时，按 TabTile 的设置引导前往“系统设置 → 隐私与安全性 → 辅助功能”，打开 TabTile。
@@ -141,15 +149,17 @@ cargo test --workspace --locked
 ```
 
 - **macOS**：先运行 `scripts/mac-selfsign-setup.sh` 建立本机签名身份，再运行 `scripts/mac-app-bundle.sh` 生成 `target/TabTile.app`。建立签名身份时需要在钥匙串里确认。之后一直用同一个身份，每次重新构建后 macOS 都会保留辅助功能授权。
-- **Windows**：在 PowerShell 中运行 `.\target\debug\tabtile.exe`，设置程序在同一目录。要打安装程序和免安装 zip，先安装 [Inno Setup](https://jrsoftware.org/isinfo.php) 7、Python 和 [cargo-about](https://github.com/EmbarkStudios/cargo-about) 0.9.3，再在对应架构的机器上运行 `packaging\windows\release.ps1 -Arch <x64|arm64> -AppName TabTile -AppId <应用标识> -Version <版本> -Iscc <ISCC.exe 路径> -OutDir target\dist`。应用标识与版本见 `scripts/app.env` 与 `Cargo.toml`。
+- **Windows**：在 PowerShell 中运行 `.\target\debug\tabtile.exe`，设置程序在同一目录。要打安装程序和免安装 zip，先安装 [Inno Setup](https://jrsoftware.org/isinfo.php) 7、Python 和 [cargo-about](https://github.com/EmbarkStudios/cargo-about) 0.9.3。解压 [WinSparkle 0.9.4](https://github.com/vslavik/winsparkle/releases/tag/v0.9.4)，在对应架构的机器上运行 `packaging\windows\release.ps1 -Arch <x64|arm64> -AppName TabTile -AppId <应用标识> -Version <版本> -Iscc <ISCC.exe 路径> -OutDir target\dist -WinSparkle <WinSparkle-0.9.4 目录>`。应用标识与版本见 `scripts/app.env` 与 `Cargo.toml`。
 
-在 macOS 上打通用磁盘映像前，先用 `rustup target add x86_64-apple-darwin aarch64-apple-darwin` 添加两个 Rust 目标，安装 Python 3 与 cargo-about 0.9.3，并按上文建好签名身份，再运行 `scripts/mac-release.sh`。集成测试是 `tabtile-itest` 的子命令：macOS 上先用 `scripts/mac-itest-bundle.sh` 打包，再用 `scripts/mac-run.sh <子命令>` 运行。
+在 macOS 上打通用磁盘映像前，先用 `rustup target add x86_64-apple-darwin aarch64-apple-darwin` 添加两个 Rust 目标，安装 Python 3 与 cargo-about 0.9.3，并按上文建好签名身份。解压 [Sparkle 2.11.1](https://github.com/sparkle-project/Sparkle/releases/tag/2.11.1)，运行 `SPARKLE_DIR="/解压目录" scripts/mac-release.sh`。该目录须包含 `Sparkle.framework` 和 `LICENSE`。要运行集成测试，先用 `scripts/mac-itest-bundle.sh` 打包 `tabtile-itest`，再运行 `scripts/mac-run.sh <子命令>`。
 
 推送版本标签时，由 `.github/workflows/release.yml` 里的 GitHub Actions 工作流构建发布产物，发布步骤见 [docs/RELEASING.md](docs/RELEASING.md)。
 
 ## 隐私
 
-TabTile 不收集或上传使用数据，配置和日志保存在本机。唯一的网络请求是向 GitHub 查询最新版本：成功后每天一次，失败时约每小时重试一次，只发送应用版本号（以及网络连接本身必然带的 IP 地址）；发现新版本时会弹出通知，可在“关于”页关闭自动检查。
+TabTile 不收集或上传使用数据，配置和日志保存在本机。自动检查会向 GitHub 查询最新正式版，成功后每天一次，失败时约每小时重试一次。请求带有应用版本号。你可以在“设置 → 关于”关闭自动检查和更新提醒。
+
+你打开应用内更新窗口时，Sparkle 或 WinSparkle 会从 GitHub 获取更新清单，确认后才下载更新包。这些请求带有应用版本号和更新库版本号，Windows 还会带平台标识。可选的系统信息上报保持关闭。和其他网络连接一样，服务器能看到你的 IP 地址。
 
 ## 致谢与第三方许可
 
