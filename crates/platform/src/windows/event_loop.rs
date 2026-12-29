@@ -821,6 +821,9 @@ pub fn run(handler: Box<dyn Handler>) {
         let _ = UnhookWinEvent(desktop_hook);
         hookrt::stop();
         snapshot::stop_change_tracking();
+        // 绘图对象应在 snapshot 解除本线程的 COM 初始化之前释放。
+        overlay::shutdown();
+        numbers::shutdown();
         snapshot::shutdown();
         let _ = WTSUnRegisterSessionNotification(hwnd);
         MAIN_HWND.store(0, std::sync::atomic::Ordering::SeqCst);

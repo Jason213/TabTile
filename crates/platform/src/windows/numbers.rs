@@ -79,6 +79,11 @@ pub(crate) fn show(displays: &[Display]) {
     });
 }
 
+/// 消息循环结束后在主线程释放角标绘图工厂，避免延迟到进程卸载时析构。
+pub(crate) fn shutdown() {
+    NUMBERS.with_borrow_mut(Option::take);
+}
+
 /// 隐藏全部角标。
 pub(crate) fn hide() {
     NUMBERS.with_borrow(|slot| {
@@ -235,4 +240,20 @@ pub fn display_number_frames() -> Vec<Rect> {
             })
             .collect()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 空显示器列表只初始化工厂，不弹出角标窗口；退出后再次使用应能重建工厂。
+    #[test]
+    fn shutdown_releases_number_factories_and_allows_recreation() {
+        for _ in 0..2 {
+            show(&[]);
+            assert!(NUMBERS.with_borrow(Option::is_some));
+            shutdown();
+            assert!(NUMBERS.with_borrow(Option::is_none));
+        }
+    }
 }

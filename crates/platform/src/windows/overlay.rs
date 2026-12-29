@@ -1800,6 +1800,13 @@ pub(crate) fn prewarm() {
     });
 }
 
+/// 消息循环结束后在主线程先注销 DWM 缩略图，再释放绘图对象，避免延迟到进程卸载时析构。
+pub(crate) fn shutdown() {
+    if let Some(mut overlay) = OVERLAY.with_borrow_mut(Option::take) {
+        overlay.thumbs.clear();
+    }
+}
+
 /// 隐藏浮层，释放绘制表面并停止面板外点击的监听。必须在主线程调用。
 pub(crate) fn hide() {
     OVERLAY.with_borrow_mut(|slot| {
@@ -1953,6 +1960,17 @@ pub(crate) fn thumb_count() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 预热创建的浮层应在退出时释放，同一线程再次预热时仍能重建。
+    #[test]
+    fn shutdown_releases_overlay_and_allows_prewarm_again() {
+        for _ in 0..2 {
+            prewarm();
+            assert!(OVERLAY.with_borrow(Option::is_some));
+            shutdown();
+            assert!(OVERLAY.with_borrow(Option::is_none));
+        }
+    }
 
     #[test]
     fn text_width_ignores_center_alignment() {
