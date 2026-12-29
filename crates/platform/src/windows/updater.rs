@@ -91,7 +91,7 @@ winsparkle_api! {
     set_shutdown_request_callback: unsafe extern "C" fn(Callback),
     /// 启动更新库。
     init: unsafe extern "C" fn(),
-    /// 手动检查并让用户决定是否安装。
+    /// 发起一次带界面的检查，下载和安装都在更新窗口里确认。
     check_update_with_ui: unsafe extern "C" fn(),
     /// 宿主退出时结束更新界面。
     cleanup: unsafe extern "C" fn(),
@@ -160,7 +160,8 @@ fn init(api: &Api, lang: Lang) -> Result<(), String> {
     let url = CString::new(appcast_url("windows")).map_err(|e| e.to_string())?;
     let version = HSTRING::from(env!("CARGO_PKG_VERSION"));
     let language = match lang {
-        Lang::Zh => c"zh-CN",
+        // WinSparkle 0.9.4 的翻译目录名为小写，匹配时区分大小写，头文件示例中的大写地区码无法匹配中文。
+        Lang::Zh => c"zh_cn",
         Lang::En => c"en",
     };
     // SAFETY: 各字符串均以 NUL 结尾，库在调用期间复制；回调为静态函数，初始化前注册。
@@ -324,7 +325,7 @@ mod tests {
     /// 先确定存储位置与公钥，启动前设置手动检查和全部回调。
     #[test]
     fn init_calls_in_order() {
-        for (lang, code) in [(Lang::Zh, "zh-CN"), (Lang::En, "en")] {
+        for (lang, code) in [(Lang::Zh, "zh_cn"), (Lang::En, "en")] {
             init(&stub::<1>(), lang).unwrap();
             assert_eq!(
                 CALLS.take(),

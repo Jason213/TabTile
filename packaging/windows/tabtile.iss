@@ -37,7 +37,7 @@ Filename: "{app}\tabtile.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Fla
 Filename: "{app}\tabtile.exe"; Flags: nowait; Check: ShouldRelaunch
 
 [Code]
-// 只有应用内更新发起的静默安装才自动重开，手动安装沿用用户的勾选结果。
+// 只有应用内更新发起的静默安装才自动重开，手动安装按安装界面里的勾选处理。
 function ShouldRelaunch: Boolean;
 var
   I: Integer;
