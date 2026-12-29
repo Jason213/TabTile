@@ -2,6 +2,10 @@
 # 构建并签名 macOS 通用安装包，产物和 SHA-256 输出到本机。
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [ -z "${SPARKLE_DIR:-}" ] || [ ! -d "$SPARKLE_DIR/Sparkle.framework" ]; then
+  echo "打包正式版需要将 SPARKLE_DIR 指向含 Sparkle.framework 的解压目录" >&2
+  exit 1
+fi
 export PATH="$HOME/.cargo/bin:$PATH"
 source scripts/app.env
 

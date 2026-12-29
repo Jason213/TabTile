@@ -24,13 +24,13 @@ use objc2_application_services::{AXError, AXObserver, AXUIElement};
 use objc2_core_foundation::{CFRetained, CFRunLoop, CFString, kCFRunLoopDefaultMode};
 use objc2_foundation::{
     NSData, NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNumber,
-    NSObject, NSObjectProtocol, NSPoint, NSString, NSTimer, NSURL,
+    NSObject, NSObjectProtocol, NSPoint, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, NSURL,
 };
 use tabtile_core::shortcut::Shortcut;
 
 use super::{
     Window, focused_window, hotkey, keymap, mainq, numbers, overlay, private, session, tracking,
-    update, windows,
+    update, updater, windows,
 };
 use crate::{
     Bitmap, Display, Event, Handler, HotkeyError, MenuItem, OverlayModel, SwitcherPolicy,
@@ -329,9 +329,14 @@ impl Control {
     }
 
     /// 新版本通知：交给通知中心返回 `Pending`，授权与提交的结果以 `Event::UpdateNoticeDone` 送回；
-    /// 不在应用包内运行时返回 `Failed`。点通知用默认浏览器打开 `url`。
+    /// 不在应用包内运行时返回 `Failed`。点通知时带回备用发布页 `url`。
     pub fn notify_update(&mut self, body: &str, url: &str) -> crate::Notice {
         update::post_update_notice(body, url)
+    }
+
+    /// 打开更新窗口，启动失败时返回原因。Sparkle 跟随系统语言，不使用传入的界面语言。
+    pub fn show_updater(&mut self, _lang: tabtile_core::i18n::Lang) -> Result<(), String> {
+        updater::show(MainThreadMarker::from(&*self.target))
     }
 
     /// 请求退出事件循环（当前事件处理完后生效）。
@@ -340,6 +345,7 @@ impl Control {
     }
 
     /// `ms` 毫秒后发出一次 `Event::Timer(token)`；同一 token 再次调用时替换原定时器。`token` 取 `1..=0xFF`。
+    /// 使用通用模式，模态提示与菜单跟踪期间仍能触发切换器的延迟显示和读取超时。
     pub fn after(&mut self, ms: u32, token: u32) {
         if !crate::timer_token_ok(token) {
             return;
@@ -348,7 +354,7 @@ impl Control {
         let info = NSNumber::new_u32(token);
         // SAFETY: timerFired: 由 target 响应；userInfo 为 NSNumber；不重复的定时器触发后自动失效。
         let timer = unsafe {
-            NSTimer::scheduledTimerWithTimeInterval_target_selector_userInfo_repeats(
+            NSTimer::timerWithTimeInterval_target_selector_userInfo_repeats(
                 f64::from(ms) / 1000.0,
                 &self.target,
                 sel!(timerFired:),
@@ -356,6 +362,8 @@ impl Control {
                 false,
             )
         };
+        // SAFETY: Control 在主线程使用，定时器尚未调度，NSRunLoopCommonModes 为系统常量。
+        unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
         self.timers.insert(token, timer);
     }
 
@@ -672,7 +680,7 @@ pub fn run(handler: Box<dyn Handler>) {
     // SAFETY: AppTarget 继承 NSObject，init 即可。
     let target: Retained<AppTarget> = unsafe { msg_send![AppTarget::alloc(mtm), init] };
     app.setDelegate(Some(ProtocolObject::from_ref(&*target)));
-    // 启动完成前装好通知代理，点上次运行留下的新版本通知也能打开发布页。
+    // 启动完成前装好通知代理，以便接收上次运行留下的新版本通知的点击。
     update::install_notice_delegate();
     let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
     if let Some(button) = item.button(mtm) {

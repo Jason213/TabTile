@@ -1,4 +1,4 @@
-"""呈现 cargo-about 为产品依赖解析的许可文本。"""
+"""汇总 Cargo 依赖和随产品分发的独立组件的许可文本。"""
 
 from collections import defaultdict
 import json
@@ -6,10 +6,10 @@ from pathlib import Path
 from string import Template
 
 
-def render(work, output, compiled, platform):
+def render(work, output, compiled, platform, bundled=()):
     """用 work 中的 cargo-about 报告为 compiled 包 ID 写出指定平台的清单。
 
-    清单写到 output，末尾附上仓库根目录 THIRD-PARTY-NOTICES.md 的全文（改编源码的声明与第三方库的附加许可条件）。
+    bundled 提供各独立组件的名称与版本、许可文件路径。清单写到 output，末尾保留 THIRD-PARTY-NOTICES.md 全文。
     需要分发的包缺少许可原文或声明文件缺失时退出。
     """
     notices_path = Path(__file__).resolve().parents[1] / "THIRD-PARTY-NOTICES.md"
@@ -45,6 +45,12 @@ def render(work, output, compiled, platform):
     if not compiled or missing:
         raise SystemExit(f"产品依赖缺少许可文本：{', '.join(sorted(missing))}")
 
+    bundled_licenses = []
+    for component, path in bundled:
+        if not path.is_file() or not (source := path.read_text(encoding="utf-8")).strip():
+            raise SystemExit(f"{component} 缺少许可原文：{path}")
+        bundled_licenses.append(f"\n{'=' * 80}\n{component}\n\n{source}")
+
     template = Template(
         Path(__file__).with_name("third-party-license.txt.in").read_text(encoding="utf-8")
     )
@@ -60,6 +66,7 @@ def render(work, output, compiled, platform):
             )
             for (license_id, text), users in sorted(sections.items())
         )
+        + "".join(bundled_licenses)
         + "\n" + "=" * 80 + "\nThird-party notices\n\n" + notices,
         encoding="utf-8",
     )
