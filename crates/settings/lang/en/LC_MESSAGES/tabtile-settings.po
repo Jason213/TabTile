@@ -32,6 +32,16 @@ msgctxt "AboutPage"
 msgid "前往下载"
 msgstr "Download"
 
+#: ui/about.slint:43
+msgctxt "AboutPage"
+msgid "安装更新"
+msgstr "Install update"
+
+#: ui/about.slint:51
+msgctxt "AboutPage"
+msgid "查看下载页"
+msgstr "View download page"
+
 #: ui/about.slint:44
 msgctxt "AboutPage"
 msgid "自动检查新版本"

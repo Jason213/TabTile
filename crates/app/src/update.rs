@@ -21,6 +21,8 @@ pub struct Updater {
     path: PathBuf,
     current: Version,
     record: Record,
+    /// 本次运行是否允许应用内更新，启动更新窗口失败后保持关闭。
+    in_app: bool,
     in_flight: bool,
     notice_pending: Option<String>,
 }
@@ -39,9 +41,20 @@ impl Updater {
             path,
             current,
             record,
+            in_app: false,
             in_flight: false,
             notice_pending: None,
         }
+    }
+
+    /// 启动时确认安装条件满足后启用应用内更新。
+    pub fn enable_in_app(&mut self) {
+        self.in_app = true;
+    }
+
+    /// 返回本次运行的更新入口能否使用应用内更新。
+    pub fn in_app(&self) -> bool {
+        self.in_app
     }
 
     /// 启动完成：约一分钟后做第一次检查。
@@ -84,14 +97,77 @@ impl Updater {
         changed
     }
 
-    /// 自动检查开启且记下的最新版本比当前新时，返回（版本，原始 tag）。
+    /// 返回高于当前版本的跳过记录，损坏的字段与已经安装的版本不再生效。
+    fn skipped(&self) -> Option<Version> {
+        self.record
+            .skipped
+            .as_deref()
+            .and_then(parse_version)
+            .filter(|v| *v > self.current)
+    }
+
+    /// 自动检查开启且最新版本高于当前版本与跳过版本时，返回（版本，原始 tag）。
     pub fn available(&self, enabled: bool) -> Option<(Version, String)> {
         if !enabled {
             return None;
         }
         let tag = self.record.latest.as_ref()?;
         let version = parse_version(tag)?;
-        (version > self.current).then(|| (version, tag.clone()))
+        (version > self.skipped().unwrap_or(self.current)).then(|| (version, tag.clone()))
+    }
+
+    /// 记录窗口实际显示的版本，可能比每日检查的结果更新。只有提示下限提高时才保存并返回 true。
+    pub fn on_skipped(&mut self, version: &str) -> bool {
+        let Some(version) = parse_version(version) else {
+            return false;
+        };
+        if version <= self.skipped().unwrap_or(self.current) {
+            return false;
+        }
+        self.record.skipped = Some(version.to_string());
+        self.save();
+        true
+    }
+
+    /// 按当前自动检查开关和界面语言处理菜单或设置请求，返回是否需要刷新菜单与设置。
+    pub fn open(&mut self, enabled: bool, lang: Lang, host: &mut impl MenuHost) -> bool {
+        let Some((_, tag)) = self.available(enabled) else {
+            log::info!("update: 当前没有可安装的新版本");
+            return false;
+        };
+        if !self.in_app {
+            host.open_url(&release_page(&tag));
+            return false;
+        }
+        self.show_updater(&tag, lang, host)
+    }
+
+    /// 点击通知时按当前可用版本打开更新窗口，否则仍打开通知的原网址。返回是否需要刷新入口。
+    pub fn open_notice(
+        &mut self,
+        enabled: bool,
+        url: &str,
+        lang: Lang,
+        host: &mut impl MenuHost,
+    ) -> bool {
+        if self.in_app
+            && let Some((_, tag)) = self.available(enabled)
+        {
+            return self.show_updater(&tag, lang, host);
+        }
+        host.open_url(url);
+        false
+    }
+
+    /// 用界面语言启动更新窗口，失败时打开当前标签的发布页并返回 true，通知调用方切回下载入口。
+    fn show_updater(&mut self, tag: &str, lang: Lang, host: &mut impl MenuHost) -> bool {
+        if let Err(reason) = host.show_updater(lang) {
+            log::warn!("update: 无法打开更新窗口，改为打开下载页：{reason}");
+            self.in_app = false;
+            host.open_url(&release_page(tag));
+            return true;
+        }
+        false
     }
 
     /// 有尚未提醒过的新版本（按版本号比较，不看标签写法）时发通知：系统接受了才记为已提醒；没发出去下次再试；
@@ -104,10 +180,12 @@ impl Updater {
         if self.notice_pending.is_some() || notified == Some(version) {
             return;
         }
-        match host.notify_update(
-            &lang.update_notice(&version.to_string()),
-            &release_page(&tag),
-        ) {
+        let body = if self.in_app {
+            lang.update_install_notice(&version.to_string())
+        } else {
+            lang.update_notice(&version.to_string())
+        };
+        match host.notify_update(&body, &release_page(&tag)) {
             Notice::Shown => self.mark_notified(tag),
             Notice::Pending => self.notice_pending = Some(tag),
             Notice::Failed => {}
@@ -129,14 +207,20 @@ impl Updater {
         self.save();
     }
 
-    /// 给设置窗口的状态：新版本不看开关，由设置窗口按 `update_check` 决定是否显示。
+    /// 设置窗口自行处理开关；有可用新版时不再显示先前的跳过记录。
     pub fn status(&self) -> UpdateStatus {
+        let available = self.available(true).map(|(v, tag)| NewVersion {
+            version: v.to_string(),
+            page: release_page(&tag),
+        });
         UpdateStatus {
             last_check: self.record.last_check,
-            available: self.available(true).map(|(v, tag)| NewVersion {
-                version: v.to_string(),
-                page: release_page(&tag),
-            }),
+            in_app: self.in_app,
+            skipped: self
+                .skipped()
+                .filter(|_| available.is_none())
+                .map(|v| v.to_string()),
+            available,
         }
     }
 
@@ -235,6 +319,39 @@ mod tests {
         let (mut u, mut host) = rig("off", "1.0.0");
         u.on_tick(false, 1_000, &mut host);
         assert!(host.fetches.is_empty());
+    }
+
+    /// 记录中损坏的跳过版本不遮挡更新，已经安装的版本不再显示为跳过。
+    #[test]
+    fn invalid_or_installed_skip_does_not_hide_updates() {
+        let (mut u, mut host) = rig("skip-invalid", "1.0.0");
+        u.record.skipped = Some("broken".into());
+        u.on_fetched(Ok(r#"{"tag_name":"v1.1.0"}"#.into()), 1);
+        u.enable_in_app();
+        u.notify_if_new(true, Lang::En, &mut host);
+        assert_eq!(
+            host.update_notices[0].0,
+            "TabTile 1.1.0 is available. Click to update."
+        );
+        assert!(!u.on_skipped("broken"));
+        assert!(u.on_skipped("v1.1.0"));
+        assert_eq!(u.status().skipped.as_deref(), Some("1.1.0"));
+        let installed = Updater::load(record_path("skip-invalid"), "1.1.0");
+        assert_eq!(installed.status().skipped, None);
+    }
+
+    /// 自动检查关闭后，失效的安装请求不执行，旧通知仍能打开原来的发布页。
+    #[test]
+    fn disabled_install_only_allows_notice_page() {
+        let (mut u, mut host) = rig("off-install", "1.0.0");
+        u.enable_in_app();
+        u.on_fetched(Ok(r#"{"tag_name":"v1.1.0"}"#.into()), 1);
+        assert!(!u.open(false, Lang::Zh, &mut host));
+        assert!(host.opened.is_empty());
+        let old = "https://example.com/v1.0.1";
+        assert!(!u.open_notice(false, old, Lang::Zh, &mut host));
+        assert_eq!(host.opened, [old]);
+        assert!(host.updater_opens.is_empty());
     }
 
     #[test]

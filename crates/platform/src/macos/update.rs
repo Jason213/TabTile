@@ -1,4 +1,4 @@
-//! macOS 检查新版本：用 `NSURLSession` 在后台查询最新发布，用通知中心提示新版本，点通知打开发布页。
+//! macOS 检查新版本：后台查询最新发布，用通知中心提示新版本，将点击交回主线程。
 
 use std::cell::RefCell;
 
@@ -40,7 +40,7 @@ define_class!(
     unsafe impl NSObjectProtocol for NoticeDelegate {}
 
     unsafe impl UNUserNotificationCenterDelegate for NoticeDelegate {
-        /// 用户点了新版本通知：打开通知里记下的发布页。
+        /// 通知回调可能在后台线程执行，复制发布页后交给主线程判断点击动作。
         #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
         fn did_receive(
             &self,
@@ -53,7 +53,8 @@ define_class!(
                 .objectForKey(&NSString::from_str(URL_KEY))
                 .and_then(|o| o.downcast::<NSString>().ok());
             if let Some(url) = url {
-                open_url(&url.to_string());
+                let url = url.to_string();
+                mainq::run(move || event_loop::dispatch(Event::UpdateNoticeClicked(url)));
             }
             completion.call(());
         }
@@ -142,7 +143,7 @@ pub(crate) fn install_notice_delegate() -> bool {
     true
 }
 
-/// 发新版本通知（标题 TabTile，正文 `body`，点击打开 `url`）。不在应用包内运行时直接返回 `Failed`：此时调用通知中心会抛异常。
+/// 发新版本通知（标题 TabTile，正文 `body`，备用发布页 `url`）。不在应用包内运行时直接返回 `Failed`：此时调用通知中心会抛异常。
 /// 否则申请通知授权（首次会弹系统窗口），获准后提交通知，返回 `Pending`；结果以 `Event::UpdateNoticeDone` 送回主线程：
 /// 系统接受通知或用户拒绝权限为 `true`，出错为 `false`。
 pub(crate) fn post_update_notice(body: &str, url: &str) -> Notice {

@@ -68,7 +68,7 @@ thread_local! {
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
     /// 托盘图标是否应显示；Explorer 重建托盘时按它决定是否重新添加。
     static TRAY_VISIBLE: Cell<bool> = const { Cell::new(true) };
-    /// 最近一次新版本气泡对应的发布页：用户点气泡（含操作中心里的通知）时打开；发普通提示气泡时清空。
+    /// 最近一次新版本气泡对应的备用发布页，点击时取走，发普通提示气泡时清空。
     static BALLOON_URL: RefCell<Option<String>> = const { RefCell::new(None) };
     static MAIN: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
     static LAST_FG: Cell<usize> = const { Cell::new(0) };
@@ -181,7 +181,7 @@ impl Control {
     }
 
     /// 新版本通知：托盘图标隐藏或气泡没发出去（如资源管理器正在重建托盘）时返回 `Failed`；
-    /// 发出后返回 `Shown`，点气泡用默认浏览器打开 `url`。
+    /// 发出后返回 `Shown`，点击时将备用发布页 `url` 交给常驻程序。
     pub fn notify_update(&mut self, body: &str, url: &str) -> crate::Notice {
         if !TRAY_VISIBLE.get() || !self.balloon(body) {
             return crate::Notice::Failed;
@@ -648,6 +648,10 @@ unsafe extern "system" fn on_win_event(
     let _ = unsafe { PostMessageW(Some(MAIN.get()), msg, WPARAM(0), LPARAM(0)) };
 }
 
+/// 处理隐藏主窗口的消息并返回系统所需的消息结果。重入时延后派发托盘事件。
+///
+/// # 安全性
+/// 仅由系统在窗口所属线程调用，句柄和参数须符合对应消息的约定。
 unsafe extern "system" fn main_proc(
     hwnd: HWND,
     msg: u32,
@@ -704,7 +708,7 @@ unsafe extern "system" fn main_proc(
         WM_TRAY if matches!(lparam.0 as u32, WM_LBUTTONUP | WM_RBUTTONUP) => show_tray_menu(hwnd),
         WM_TRAY if lparam.0 as u32 == NIN_BALLOONUSERCLICK => {
             if let Some(url) = BALLOON_URL.with_borrow_mut(Option::take) {
-                super::update::open_url(&url);
+                dispatch(Event::UpdateNoticeClicked(url));
             }
         }
         m if m != 0 && m == TASKBAR_CREATED.get() => {

@@ -3052,7 +3052,7 @@ fn general_page_hover_rows() {
     assert_eq!(*changed.borrow(), [1]);
 }
 
-/// 常驻进程状态里的悬停聚焦设置填进通用页与例外应用页。
+/// 自动检查关闭优先于新版本，新版本优先于跳过记录，最后才显示检查时间。
 #[test]
 fn update_status_text_covers_each_state() {
     use tabtile_ipc::{NewVersion, UpdateStatus};
@@ -3064,7 +3064,7 @@ fn update_status_text_covers_each_state() {
     assert_eq!(update_status_text(Lang::Zh, true, &none, 0), "尚未检查");
     let checked = UpdateStatus {
         last_check: Some(1_000),
-        available: None,
+        ..Default::default()
     };
     assert_eq!(
         update_status_text(Lang::Zh, true, &checked, 1_000 + 3 * 3600 + 5),
@@ -3087,19 +3087,85 @@ fn update_status_text_covers_each_state() {
         "已是最新版本（上次检查：刚刚）",
         "时钟回拨（上次检查晚于现在）按刚刚显示"
     );
-    let found = UpdateStatus {
+    let skipped = UpdateStatus {
         last_check: Some(1),
+        skipped: Some("1.0.1".into()),
+        ..Default::default()
+    };
+    assert_eq!(
+        update_status_text(Lang::Zh, true, &skipped, 2),
+        "已跳过 1.0.1"
+    );
+    assert_eq!(
+        update_status_text(Lang::En, true, &skipped, 2),
+        "Skipped version 1.0.1"
+    );
+    let found = UpdateStatus {
         available: Some(NewVersion {
             version: "1.1.0".into(),
             page: "https://github.com/Jason213/TabTile/releases/tag/v1.1.0".into(),
         }),
+        ..skipped
     };
+    assert_eq!(
+        update_status_text(Lang::Zh, false, &found, 2),
+        "已关闭自动检查"
+    );
     assert_eq!(
         update_status_text(Lang::Zh, true, &found, 2),
         "发现新版本 1.1.0"
     );
 }
 
+/// 点击关于页的安装按钮只发安装请求，下载链接与不可用时的按钮都打开发布页。
+#[test]
+fn about_update_actions_follow_availability() {
+    use i_slint_backend_testing::ElementHandle;
+    use slint::platform::PointerEventButton;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = zh_window();
+    ui.set_ready(true);
+    ui.set_page(2);
+    ui.set_update_check(true);
+    let page = "https://example.com/v1.2.0";
+    ui.set_update_page(page.into());
+    ui.set_update_in_app(true);
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let observed = actions.clone();
+    ui.on_install_update(move || observed.borrow_mut().push("install".to_owned()));
+    let observed = actions.clone();
+    ui.on_open_link(move |url| observed.borrow_mut().push(url.to_string()));
+    ui.show().unwrap();
+    let click = |label: &str| {
+        ElementHandle::find_by_accessible_label(&ui, label)
+            .next()
+            .unwrap_or_else(|| panic!("找不到{label}"))
+            .mock_single_click(PointerEventButton::Left);
+    };
+    click("安装更新");
+    assert_eq!(*actions.borrow(), ["install"]);
+    click("查看下载页");
+    assert_eq!(*actions.borrow(), ["install", page]);
+    ui.set_update_in_app(false);
+    assert_eq!(
+        ElementHandle::find_by_accessible_label(&ui, "查看下载页").count(),
+        0
+    );
+    click("前往下载");
+    assert_eq!(*actions.borrow(), ["install", page, page]);
+    ui.set_update_in_app(true);
+    ui.set_update_page("".into());
+    click("检查新版本");
+    assert_eq!(
+        actions.borrow().last().unwrap(),
+        ui.get_releases_url().as_str()
+    );
+}
+
+/// 常驻程序推送的版本、安装能力和开关共同决定关于页的入口。
 #[test]
 fn server_state_fills_update_row() {
     use tabtile_ipc::{NewVersion, UpdateStatus};
@@ -3138,6 +3204,8 @@ fn server_state_fills_update_row() {
                 version: "1.1.0".into(),
                 page: page.into(),
             }),
+            in_app: true,
+            skipped: None,
         },
         displays: Vec::new(),
         hyper: Default::default(),
@@ -3151,6 +3219,7 @@ fn server_state_fills_update_row() {
     assert!(ui.get_update_check());
     assert_eq!(ui.get_update_status(), "发现新版本 1.1.0");
     assert_eq!(ui.get_update_page(), page);
+    assert!(ui.get_update_in_app());
     app.on_msg(ServerMsg::State {
         ack: None,
         state: Box::new(state(false)),
@@ -3160,6 +3229,7 @@ fn server_state_fills_update_row() {
     assert_eq!(ui.get_update_page(), "");
 }
 
+/// 常驻进程状态里的悬停聚焦设置填进通用页与例外应用页。
 #[test]
 fn server_state_fills_hover_settings() {
     use tabtile_core::hover_focus::{HoverFocusSettings, PauseKey};

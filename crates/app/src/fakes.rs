@@ -209,8 +209,12 @@ pub struct FakeHost {
     pub menu_icon: Vec<bool>,
     /// 给用户的提示。
     pub notices: Vec<String>,
-    /// 每次新版本通知（正文与点击打开的网址）；为 true 时模拟托盘图标隐藏，通知返回 false。
+    /// 每次新版本通知的正文与备用发布页。
     pub update_notices: Vec<(String, String)>,
+    /// 每次请求打开更新窗口所用的界面语言。
+    pub updater_opens: Vec<tabtile_core::i18n::Lang>,
+    /// 有值时模拟更新窗口打开失败。
+    pub updater_error: Option<String>,
     /// `notify_update` 的返回值；`None` 为 `Shown`。
     pub update_notice_reply: Option<tabtile_platform::Notice>,
     /// 每次查询最新发布的网址，以及每次打开的网址。
@@ -311,6 +315,12 @@ impl crate::state::MenuHost for FakeHost {
 
     fn open_url(&mut self, url: &str) {
         self.opened.push(url.to_owned());
+    }
+
+    /// 记录更新窗口请求的语言，按配置返回启动结果。
+    fn show_updater(&mut self, lang: tabtile_core::i18n::Lang) -> Result<(), String> {
+        self.updater_opens.push(lang);
+        self.updater_error.clone().map_or(Ok(()), Err)
     }
 }
 

@@ -128,13 +128,14 @@ pub trait MenuHost {
     fn show_display_numbers(&mut self, displays: &[Display]);
     /// 隐藏全部编号。
     fn hide_display_numbers(&mut self);
-    /// 新版本通知，点击打开 `url`；返回即时结果（见 `Notice`），`Pending` 的结果稍后以 `Event::UpdateNoticeDone` 送回。
-    /// 与下面两项同属检查新版本时常驻程序对外的出口，和菜单栏、托盘提示放在同一宿主接口里。
+    /// 新版本通知，点击时带回备用发布页 `url`；`Pending` 的结果稍后以 `Event::UpdateNoticeDone` 送回。
     fn notify_update(&mut self, body: &str, url: &str) -> tabtile_platform::Notice;
     /// 后台查询最新发布，完成后恰好投递一次 `Event::ReleaseFetched`。
     fn fetch_release(&mut self, url: &str, user_agent: &str);
     /// 用默认浏览器打开网址。
     fn open_url(&mut self, url: &str);
+    /// 用界面语言 `lang` 打开更新窗口，无法启动时返回原因。
+    fn show_updater(&mut self, lang: Lang) -> Result<(), String>;
 }
 
 impl MenuHost for tabtile_platform::Control {
@@ -172,6 +173,11 @@ impl MenuHost for tabtile_platform::Control {
 
     fn open_url(&mut self, url: &str) {
         tabtile_platform::open_url(url);
+    }
+
+    /// 把界面语言交给平台，原样返回更新窗口的启动结果。
+    fn show_updater(&mut self, lang: Lang) -> Result<(), String> {
+        tabtile_platform::Control::show_updater(self, lang)
     }
 }
 

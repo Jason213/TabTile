@@ -715,6 +715,7 @@ impl App {
             .map_or(0, |d| d.as_secs());
         let update_on = m.cfg.update_check;
         ui.set_update_check(update_on);
+        ui.set_update_in_app(state.update.in_app);
         ui.set_update_status(update_status_text(m.lang, update_on, &state.update, now).into());
         let page = state.update.available.as_ref().filter(|_| update_on);
         ui.set_update_page(page.map_or_else(String::new, |a| a.page.clone()).into());
@@ -1223,15 +1224,16 @@ fn fit_window(ui: &AppWindow) {
     ));
 }
 
-/// 用系统默认浏览器打开链接。
-/// “自动检查新版本”下面的说明：关闭时说明已关闭，有新版本时给出版本号，检查过时给出相对时间（`now` 为 Unix 秒），
-/// 否则为尚未检查（一直失败也算）。
+/// 用界面语言生成自动检查说明，按关闭、新版本、已跳过、检查时间的顺序显示。`now` 为 Unix 秒。
 fn update_status_text(lang: Lang, enabled: bool, status: &UpdateStatus, now: u64) -> String {
     if !enabled {
         return i18n::UPDATE_OFF.text(lang).into();
     }
     if let Some(new) = &status.available {
         return lang.update_found(&new.version);
+    }
+    if let Some(version) = &status.skipped {
+        return lang.update_skipped(version);
     }
     let Some(last) = status.last_check else {
         return i18n::UPDATE_NEVER.text(lang).into();
@@ -1245,6 +1247,7 @@ fn update_status_text(lang: Lang, enabled: bool, status: &UpdateStatus, now: u64
     lang.update_latest(&ago)
 }
 
+/// 用系统默认浏览器打开链接。
 fn open_link(url: &str) {
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open").arg(url).spawn();
@@ -1491,6 +1494,7 @@ fn main() -> Result<(), slint::PlatformError> {
             })
         })
     });
+    ui.on_install_update(|| with_app(|a| a.conn.send(&ClientMsg::InstallUpdate)));
     ui.on_update_check_toggled(|on| {
         with_app(|a| {
             a.edit(|c| {

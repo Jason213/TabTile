@@ -252,6 +252,12 @@ pub enum Event {
     /// 仅 macOS：`notify_update` 返回 `Notice::Pending` 后的结果，每次恰好一次。`true` 为系统已接受通知，
     /// 或用户拒绝了通知权限（都不再提醒这一版）；`false` 为出错，之后再试。
     UpdateNoticeDone(bool),
+    /// 用户点击新版本通知，携带该通知原先对应的发布页。
+    UpdateNoticeClicked(String),
+    /// 用户在更新窗口跳过的版本号，不含前导 `v`。
+    UpdateSkipped(String),
+    /// 仅 Windows：安装程序已启动，常驻程序应正常退出。
+    QuitForUpdate,
     /// `Control::begin_recording(token)` 的结果：抓到的组合，`None` 为不带修饰键的 Esc（取消）。每次开始录制至多一次。
     /// `hyper` 为该组合是按住 Hyper Key 得到的（修饰键为四个全按）。
     Recorded {

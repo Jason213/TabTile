@@ -21,12 +21,12 @@ pub const MENU_ABOUT: u32 = 903;
 pub const MENU_SCREEN_CAPTURE: u32 = 904;
 /// 打开设置窗口。
 pub const MENU_SETTINGS: u32 = 905;
-/// 发现新版本：用默认浏览器打开它的发布页。
+/// 发现新版本：打开更新窗口或发布页。
 pub const MENU_UPDATE: u32 = 906;
 
-/// 生成菜单：第一项为“设置…”。`mac` 决定快捷键标签的写法；`trusted` 为假时在顶部提示授权；
+/// 生成菜单，默认首项为“设置…”。`mac` 决定快捷键标签的写法；`trusted` 为假时在顶部提示授权；
 /// `capture_blocked` 为真时在“未生效的快捷键”之后提示缩略图需要屏幕录制权限，点开系统设置的对应面板；
-/// `update` 为可下载的新版本号（不含 `v`）时，最前面先放“发现新版本”。
+/// `update` 为新版本号（不含 `v`）时，首项按 `in_app` 提示安装或下载。
 pub fn build(
     cfg: &Config,
     state: &AppState,
@@ -34,6 +34,7 @@ pub fn build(
     trusted: bool,
     capture_blocked: bool,
     update: Option<&str>,
+    in_app: bool,
 ) -> Vec<MenuItem> {
     let lang = state.lang;
     let item = |id: u32, label: String, enabled: bool| MenuItem::Command {
@@ -64,7 +65,12 @@ pub fn build(
     };
     let mut items = Vec::new();
     if let Some(version) = update {
-        items.push(item(MENU_UPDATE, lang.update_menu(version), true));
+        let label = if in_app {
+            lang.update_install_menu(version)
+        } else {
+            lang.update_menu(version)
+        };
+        items.push(item(MENU_UPDATE, label, true));
         items.push(MenuItem::Separator);
     }
     items.extend([settings, MenuItem::Separator]);
@@ -198,7 +204,7 @@ mod tests {
                 }
             }
             let mut out = Vec::new();
-            all(&build(cfg, &st, true, true, false, None), &mut out);
+            all(&build(cfg, &st, true, true, false, None, false), &mut out);
             out.iter().any(|l| l == want)
         };
         assert!(has(&cfg, "左半\t⌃⌥⇧⌘←"));
@@ -228,7 +234,10 @@ mod tests {
         st.lang = tabtile_core::i18n::Lang::En;
         for (mac, first) in [(true, "Settings…"), (false, "&Settings…")] {
             let mut actual = Vec::new();
-            collect(&build(&cfg, &st, mac, true, false, None), &mut actual);
+            collect(
+                &build(&cfg, &st, mac, true, false, None, false),
+                &mut actual,
+            );
             for name in [
                 first,
                 "Pause All Shortcuts",
@@ -254,27 +263,31 @@ mod tests {
             ..cfg.clone()
         };
         let mut actual = Vec::new();
-        collect(&build(&named, &st, true, true, false, None), &mut actual);
+        collect(
+            &build(&named, &st, true, true, false, None, false),
+            &mut actual,
+        );
         assert!(actual.iter().any(|s| s == "Custom"));
         assert!(actual.iter().any(|s| s == "自定义 1"));
         st.paused = true;
         assert!(
-            labels(&build(&cfg, &st, true, true, false, None))
+            labels(&build(&cfg, &st, true, true, false, None, false))
                 .contains(&"Resume All Shortcuts".to_owned())
         );
     }
 
+    /// 发现新版时下载入口排在设置之前，没有新版时不留空项。
     #[test]
     fn update_item_comes_first() {
         let (cfg, st) = (Config::default(), AppState::new());
-        let items = build(&cfg, &st, true, true, false, Some("1.1.0"));
+        let items = build(&cfg, &st, true, true, false, Some("1.1.0"), false);
         assert!(matches!(
             &items[0],
             MenuItem::Command { id: MENU_UPDATE, label, enabled: true, .. }
                 if label == "发现新版本 1.1.0，前往下载…"
         ));
         assert!(matches!(items[1], MenuItem::Separator));
-        let none = build(&cfg, &st, true, true, false, None);
+        let none = build(&cfg, &st, true, true, false, None, false);
         assert!(!none.iter().any(|i| matches!(
             i,
             MenuItem::Command {
@@ -284,13 +297,14 @@ mod tests {
         )));
     }
 
+    /// 不显示更新入口时，设置项仍保留对应平台的快捷方式。
     #[test]
     fn settings_item_has_platform_shortcut() {
         let cfg = Config::default();
         let st = AppState::new();
         // macOS：菜单打开时按 ⌘, 打开设置（菜单栏应用的惯例，不注册成全局快捷键）。
         assert_eq!(
-            build(&cfg, &st, true, true, false, None)[0],
+            build(&cfg, &st, true, true, false, None, false)[0],
             MenuItem::Command {
                 id: MENU_SETTINGS,
                 label: "设置…".into(),
@@ -300,7 +314,7 @@ mod tests {
         );
         // Windows：托盘菜单打开时按访问键 S。
         assert_eq!(
-            build(&cfg, &st, false, true, false, None)[0],
+            build(&cfg, &st, false, true, false, None, false)[0],
             MenuItem::Command {
                 id: MENU_SETTINGS,
                 label: "设置(&S)…".into(),
@@ -310,6 +324,7 @@ mod tests {
         );
     }
 
+    /// 缩略图受限时才提供通往屏幕录制权限的菜单项。
     #[test]
     fn menu_shows_screen_capture_notice() {
         let cfg = Config::default();
@@ -325,10 +340,13 @@ mod tests {
             })
         };
         assert_eq!(
-            notice(&build(&cfg, &st, true, true, true, None)),
+            notice(&build(&cfg, &st, true, true, true, None, false)),
             Some((MENU_SCREEN_CAPTURE, true))
         );
-        assert_eq!(notice(&build(&cfg, &st, true, true, false, None)), None);
+        assert_eq!(
+            notice(&build(&cfg, &st, true, true, false, None, false)),
+            None
+        );
     }
 
     /// “显示器”子菜单在下一块、上一块之后列出已录了快捷键的“移到第 N 块显示器”，没录的不列。
@@ -339,7 +357,7 @@ mod tests {
             ..Config::default()
         };
         let st = AppState::new();
-        let items = build(&cfg, &st, true, true, false, None);
+        let items = build(&cfg, &st, true, true, false, None, false);
         let sub = items
             .iter()
             .find_map(|i| match i {
@@ -357,11 +375,12 @@ mod tests {
         );
     }
 
+    /// 无更新时菜单的分组、授权提示与常用命令维持原有顺序。
     #[test]
     fn menu_structure() {
         let cfg = Config::default();
         let mut st = AppState::new();
-        let items = build(&cfg, &st, true, true, false, None);
+        let items = build(&cfg, &st, true, true, false, None, false);
         assert_eq!(
             items
                 .iter()
@@ -428,7 +447,7 @@ mod tests {
             shortcut: "ctrl+alt+left".parse().unwrap(),
             reason: i18n::Localized::render(|lang| i18n::OCCUPIED.text(lang).into()),
         });
-        let items = build(&cfg, &st, true, false, false, None);
+        let items = build(&cfg, &st, true, false, false, None, false);
         assert_eq!(
             items[2],
             MenuItem::Command {

@@ -356,6 +356,9 @@ messages! {
     quit_prompt(app: &str) => "再按 Q 退出「{app}」", "Press Q again to quit “{app}”";
     update_menu(v: &str) => "发现新版本 {v}，前往下载…", "Update available: {v}…";
     update_notice(v: &str) => "发现新版本 {v}，点击前往下载。", "TabTile {v} is available. Click to download.";
+    update_install_menu(v: &str) => "发现新版本 {v}，安装更新…", "Install update {v}…";
+    update_install_notice(v: &str) => "发现新版本 {v}，点击更新。", "TabTile {v} is available. Click to update.";
+    update_skipped(v: &str) => "已跳过 {v}", "Skipped version {v}";
     update_latest(ago: &str) => "已是最新版本（上次检查：{ago}）", "You're up to date (last checked {ago})";
     update_found(v: &str) => "发现新版本 {v}", "Version {v} is available";
     ago_minutes(n: u64) => "{n} 分钟前", "{n}m ago";

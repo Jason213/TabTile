@@ -11,6 +11,11 @@ export component AboutPage inherits VerticalLayout {
     in-out property <bool> update-check;
     in property <string> update-status;
     in property <string> update-page;
+    // 只有常驻程序支持安装且当前有可提示的新版时才提供安装入口。
+    in property <bool> update-in-app;
+    property <bool> can-install: root.update-in-app && root.update-page != "";
+    // 由常驻程序决定实际打开的版本。
+    callback install-update();
     callback update-check-toggled(bool);
     callback open-link(string);
     alignment: start;
@@ -35,9 +40,21 @@ export component AboutPage inherits VerticalLayout {
             label: @tr("版本");
             Text { text: root.version; vertical-alignment: center; }
             Button {
-                text: root.update-page != "" ? @tr("前往下载") : @tr("检查新版本");
+                text: root.can-install ? @tr("安装更新") : root.update-page != "" ? @tr("前往下载") : @tr("检查新版本");
                 enabled: root.enabled;
-                clicked => { root.open-link(root.update-page != "" ? root.update-page : root.releases-url); }
+                clicked => {
+                    if (root.can-install) { root.install-update(); }
+                    else { root.open-link(root.update-page != "" ? root.update-page : root.releases-url); }
+                }
+            }
+            if root.can-install: Text {
+                text: @tr("查看下载页");
+                color: Theme.accent;
+                vertical-alignment: center;
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-link(root.update-page); }
+                }
             }
         }
         SettingRow {

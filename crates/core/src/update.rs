@@ -52,6 +52,61 @@ pub fn api_url() -> String {
     format!("https://api.github.com/repos/{repo}/releases/latest")
 }
 
+/// 返回随构建嵌入的更新公钥，去掉文件首尾空白后交给更新库。
+pub fn public_key() -> &'static str {
+    include_str!("../../../packaging/update-public-key.txt").trim()
+}
+
+/// 返回平台 `platform`（`macos` 或 `windows`）最新正式版的更新清单地址。
+pub fn appcast_url(platform: &str) -> String {
+    format!("{REPO_URL}/releases/latest/download/appcast-{platform}.xml")
+}
+
+/// Windows 更新检查与窗口分别结束，两者都结束后才能启动下一次检查。
+#[derive(Default)]
+pub struct CheckGate {
+    /// 关闭检查窗口不会取消正在获取的清单。
+    checking: bool,
+    /// 有更新时窗口会一直保留到用户关窗或开始安装。
+    window_open: bool,
+}
+
+impl CheckGate {
+    /// 创建没有在途检查和窗口的空闲状态。
+    pub const fn new() -> CheckGate {
+        CheckGate {
+            checking: false,
+            window_open: false,
+        }
+    }
+
+    /// 空闲时为本次检查和窗口占位并返回 true，否则保持原状并返回 false。
+    pub fn try_start(&mut self) -> bool {
+        if self.checking || self.window_open {
+            return false;
+        }
+        self.checking = true;
+        self.window_open = true;
+        true
+    }
+
+    /// 发现新版时库会显示更新窗口，即使用户已关闭先前的检查窗口。
+    pub fn found(&mut self) {
+        self.checking = false;
+        self.window_open = true;
+    }
+
+    /// 无更新或检查失败时，结果不会重新打开已关闭的窗口。
+    pub fn finished(&mut self) {
+        self.checking = false;
+    }
+
+    /// 记录窗口已关闭，保留尚未结束的检查。
+    pub fn closed(&mut self) {
+        self.window_open = false;
+    }
+}
+
 /// 标签 `tag` 对应的本仓库发布页；只用本仓库地址拼出，不采用响应里给的网址。
 pub fn release_page(tag: &str) -> String {
     format!("{REPO_URL}/releases/tag/{tag}")
@@ -75,6 +130,8 @@ pub struct Record {
     pub latest: Option<String>,
     /// 已经弹过通知的发布标签原文。
     pub notified: Option<String>,
+    /// 用户在更新窗口跳过的版本，可能高于每日检查缓存的版本。
+    pub skipped: Option<String>,
 }
 
 /// 解析 `update.json`：整体不是 JSON 对象时返回空记录，单个字段类型不对只丢该字段。
@@ -88,6 +145,7 @@ pub fn parse_record(text: &str) -> Record {
         last_attempt: map.get("last_attempt").and_then(Value::as_u64),
         latest: text("latest"),
         notified: text("notified"),
+        skipped: text("skipped"),
     }
 }
 
@@ -106,12 +164,90 @@ pub fn record_json(r: &Record) -> String {
     if let Some(tag) = &r.notified {
         map.insert("notified".into(), tag.as_str().into());
     }
+    if let Some(version) = &r.skipped {
+        map.insert("skipped".into(), version.as_str().into());
+    }
     Value::Object(map).to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 传给更新库的公钥是 32 字节的标准 Base64 编码，不带文件末尾的换行。
+    #[test]
+    fn public_key_is_trimmed_32_bytes() {
+        let key = public_key();
+        assert_eq!(key.len(), 44);
+        let data = key.strip_suffix('=').unwrap();
+        assert!(
+            data.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+        );
+    }
+
+    /// 两个平台各取最新正式发布里的固定清单。
+    #[test]
+    fn appcast_url_points_to_latest_asset() {
+        assert_eq!(
+            appcast_url("macos"),
+            "https://github.com/Jason213/TabTile/releases/latest/download/appcast-macos.xml"
+        );
+        assert_eq!(
+            appcast_url("windows"),
+            "https://github.com/Jason213/TabTile/releases/latest/download/appcast-windows.xml"
+        );
+    }
+
+    /// 跳过版本按原文往返，旧记录和字段类型错误时保持缺省。
+    #[test]
+    fn record_round_trips_skipped() {
+        let json = r#"{"skipped":"1.2.0"}"#;
+        let record = parse_record(json);
+        assert_eq!(record.skipped.as_deref(), Some("1.2.0"));
+        assert_eq!(record_json(&record), json);
+        assert_eq!(record_json(&parse_record("{}")), "{}");
+        assert_eq!(parse_record(r#"{"skipped":false}"#).skipped, None);
+    }
+
+    /// 有更新、无更新和出错都要等用户关窗才可再次检查。
+    #[test]
+    fn check_gate_blocks_until_result_and_close() {
+        let mut gate = CheckGate::new();
+        assert!(gate.try_start());
+        assert!(!gate.try_start());
+        gate.found();
+        assert!(!gate.try_start());
+        gate.closed();
+        assert!(gate.try_start());
+        gate.finished();
+        assert!(!gate.try_start());
+        gate.closed();
+        assert!(gate.try_start());
+    }
+
+    /// 检查中关窗不会取消请求，结果返回前不能再发一次。
+    #[test]
+    fn check_gate_close_before_result_keeps_blocking() {
+        let mut gate = CheckGate::default();
+        assert!(gate.try_start());
+        gate.closed();
+        assert!(!gate.try_start());
+        gate.finished();
+        assert!(gate.try_start());
+    }
+
+    /// 先关窗后发现更新时，库会再次显示窗口，须等新窗口关闭。
+    #[test]
+    fn check_gate_reopened_window_blocks_again() {
+        let mut gate = CheckGate::new();
+        assert!(gate.try_start());
+        gate.closed();
+        gate.found();
+        assert!(!gate.try_start());
+        gate.closed();
+        assert!(gate.try_start());
+    }
 
     /// 去掉可选的 `v` 后按三段数字比较，显示为 `主.次.修订`。
     #[test]
@@ -202,6 +338,7 @@ mod tests {
             last_attempt: Some(6),
             latest: Some("v1.1.0".into()),
             notified: None,
+            skipped: None,
         };
         assert_eq!(parse_record(&record_json(&r)), r);
         assert!(!record_json(&r).contains("notified"));

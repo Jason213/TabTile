@@ -25,6 +25,7 @@ mod switchable;
 mod tabs;
 mod thumbs;
 mod update;
+mod updater;
 mod window;
 
 use std::path::PathBuf;
@@ -75,6 +76,7 @@ pub use tabs::{
     tabs_blocking,
 };
 pub use update::{fetch_release, open_url};
+pub use updater::updater_installed;
 pub use window::{compensate, is_layout_target};
 
 use crate::{Display, PlatformError, Rect, SETTLE_BUDGET, SETTLE_POLL, WindowInfo, settle};

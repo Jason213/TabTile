@@ -116,6 +116,8 @@ export component AppWindow inherits Window {
     in-out property <bool> update-check;
     in property <string> update-status;
     in property <string> update-page;
+    // 常驻程序本次运行是否支持在应用内安装更新。
+    in property <bool> update-in-app;
     in property <[ShortcutRow]> binding-rows;
     // 布局快捷键页顶部的 Hyper Key 设置组。
     in property <HyperRow> hyper;
@@ -251,6 +253,8 @@ export component AppWindow inherits Window {
     callback login-toggled(bool);
     callback menu-icon-toggled(bool);
     callback update-check-toggled(bool);
+    // 安装目标由常驻程序按当前状态选择。
+    callback install-update();
     callback repeat-mode-changed(int);
     callback gap-edited(string);
     callback gap-outer-toggled(bool);
@@ -510,6 +514,8 @@ export component AppWindow inherits Window {
                             update-check <=> root.update-check;
                             update-status: root.update-status;
                             update-page: root.update-page;
+                            update-in-app: root.update-in-app;
+                            install-update => { root.install-update(); }
                             update-check-toggled(v) => { root.update-check-toggled(v); }
                             open-link(u) => { root.open-link(u); }
                         }

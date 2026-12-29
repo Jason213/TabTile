@@ -12,7 +12,6 @@ use tabtile_core::config::{Config, LoadSource, parse, save_atomic, to_value};
 use tabtile_core::function_keys::Output;
 use tabtile_core::i18n::{self, Lang, Localized};
 use tabtile_core::switcher::{Input, Style};
-use tabtile_core::update::release_page;
 use tabtile_ipc::{
     AppInfo, ClientMsg, ConflictInfo, DisplayInfo, LoginState, PROTOCOL, RecordOutcome, Role,
     ServerMsg, SettingsPage, State,
@@ -158,6 +157,11 @@ impl AppHandler {
         }
     }
 
+    /// 启动时为符合安装条件且未指定配置路径的实例开启应用内更新。
+    pub fn enable_in_app_update(&mut self) {
+        self.updater.enable_in_app();
+    }
+
     /// 启动时配置文件无法读取（`LoadSource::Unreadable`）：当前为默认配置，首次写入前先备份原文件，设置窗口显示说明。
     pub fn config_unreadable(&mut self, reason: Localized<String>) {
         self.unreadable = Some(reason);
@@ -221,13 +225,12 @@ impl AppHandler {
         self.switcher.prefetch_icons(ops);
         self.updater.on_started(host);
         // 上次因托盘图标隐藏没能提醒的新版本，重启后补上。
-        let lang = self.state.notification_lang();
         self.updater
-            .notify_if_new(self.cfg.update_check, lang, host);
+            .notify_if_new(self.cfg.update_check, self.state.lang, host);
     }
 
-    /// 检查新版本相关的事件：定时器到点、查询结果、点菜单“发现新版本”；不是时原样返回。`now` 为 Unix 秒。
-    /// 结果到达后需要刷新菜单与设置窗口状态时把 `refresh` 置为 true。
+    /// 处理检查、打开与安装更新的事件，其余事件原样返回。`now` 为 Unix 秒。
+    /// 版本或入口发生变化时把 `refresh` 置为 true，同步菜单与设置窗口。
     fn update_event(
         &mut self,
         event: Event,
@@ -239,18 +242,24 @@ impl AppHandler {
             Event::Timer(TIMER_UPDATE) => self.updater.on_tick(self.cfg.update_check, now, host),
             Event::ReleaseFetched(result) => {
                 self.updater.on_fetched(result, now);
-                let lang = self.state.notification_lang();
                 self.updater
-                    .notify_if_new(self.cfg.update_check, lang, host);
+                    .notify_if_new(self.cfg.update_check, self.state.lang, host);
                 *refresh = true;
             }
             Event::UpdateNoticeDone(settled) => self.updater.on_notice_done(settled),
+            Event::UpdateNoticeClicked(url) => {
+                *refresh |=
+                    self.updater
+                        .open_notice(self.cfg.update_check, &url, self.state.lang, host);
+            }
+            Event::UpdateSkipped(version) => *refresh |= self.updater.on_skipped(&version),
+            Event::QuitForUpdate => host.quit(),
             Event::Menu {
                 id: MENU_UPDATE, ..
             } => {
-                if let Some((_, tag)) = self.updater.available(self.cfg.update_check) {
-                    host.open_url(&release_page(&tag));
-                }
+                *refresh |= self
+                    .updater
+                    .open(self.cfg.update_check, self.state.lang, host);
             }
             other => return Some(other),
         }
@@ -411,6 +420,7 @@ impl AppHandler {
             self.state.trusted,
             self.menu_capture_blocked,
             update.as_deref(),
+            self.updater.in_app(),
         )
     }
 
@@ -466,6 +476,7 @@ impl AppHandler {
 }
 
 impl Handler for AppHandler {
+    /// 在主线程派发平台事件，按处理结果通过 `ctl` 同步菜单并通知设置窗口。
     fn handle(&mut self, event: Event, ctl: &mut Control) {
         let mut refresh_menu = false;
         // 检查新版本与切换器消费了的事件（返回 None）同样经过下面的菜单统一出口。
@@ -567,6 +578,9 @@ impl Handler for AppHandler {
                 // 检查新版本的事件已由 update_event 处理，切换器事件已由 switcher_event 交给控制器。
                 Event::ReleaseFetched(_)
                 | Event::UpdateNoticeDone(_)
+                | Event::UpdateNoticeClicked(_)
+                | Event::UpdateSkipped(_)
+                | Event::QuitForUpdate
                 | Event::SwitcherOpen { .. }
                 | Event::SessionKey { .. }
                 | Event::HoldReleased
@@ -759,7 +773,7 @@ impl AppHandler {
         self.bridge.close(conn);
     }
 
-    /// 设置窗口的请求。修改类请求最后都回一条带 `ack` 的状态。
+    /// 设置窗口的配置修改请求回带 `ack` 的状态；安装请求只在入口变化时推送状态。
     fn on_settings_msg(
         &mut self,
         conn: u64,
@@ -902,6 +916,14 @@ impl AppHandler {
                 self.push_state(Some(seq), ops, sops);
             }
             ClientMsg::OpenPermissionSettings { which } => sops.open_permission(which),
+            ClientMsg::InstallUpdate => {
+                if self
+                    .updater
+                    .open(self.cfg.update_check, self.state.lang, host)
+                {
+                    self.finish_event(true, ops, sops, host);
+                }
+            }
             ClientMsg::Quit => {
                 log::info!("ipc: quit requested");
                 host.quit();
@@ -971,9 +993,8 @@ impl AppHandler {
             ensure_capture(ops, host);
         }
         // 托盘图标重新显示或重新打开自动检查后，补上没能提醒的新版本。
-        let lang = self.state.notification_lang();
         self.updater
-            .notify_if_new(self.cfg.update_check, lang, host);
+            .notify_if_new(self.cfg.update_check, self.state.lang, host);
         self.sync_menu(true, ops, host);
         log::info!(
             "ipc: apply ok registered={} conflicts={}",
@@ -2454,6 +2475,285 @@ mod ipc_tests {
 
     /// 检查新版本测试里的当前时间（Unix 秒）。
     const UPDATE_NOW: u64 = 1_000_000;
+
+    /// 模拟支持应用内更新的常驻程序发现 99.0.0，使用中文界面。
+    fn update_rig(name: &str) -> Rig {
+        let mut r = Rig::new(name, bare());
+        r.h.enable_in_app_update();
+        r.event(Event::ReleaseFetched(
+            Ok(r#"{"tag_name":"v99.0.0"}"#.into()),
+        ));
+        r
+    }
+
+    /// 最近一次下发的菜单中的更新命令文字，没有更新时为 None。
+    fn update_label(r: &Rig) -> Option<&str> {
+        r.host
+            .menus
+            .last()
+            .unwrap()
+            .iter()
+            .find_map(|item| match item {
+                MenuItem::Command {
+                    id: MENU_UPDATE,
+                    label,
+                    ..
+                } => Some(label.as_str()),
+                _ => None,
+            })
+    }
+
+    /// 启动时补发缓存中的新版本，下载提示使用当前界面语言。
+    #[test]
+    fn update_notice_language_on_startup() {
+        let mut r = Rig::before_start(
+            "upd-lang-start",
+            Config {
+                language: Language::En,
+                ..bare()
+            },
+            false,
+        );
+        r.h.updater
+            .on_fetched(Ok(r#"{"tag_name":"v99.0.0"}"#.into()), UPDATE_NOW);
+        r.h.on_started(&r.ops, &r.sops, &mut r.host);
+        assert_eq!(
+            r.host.update_notices[0].0,
+            "TabTile 99.0.0 is available. Click to download."
+        );
+    }
+
+    /// 英文界面发现新版本时，系统通知使用英文安装提示。
+    #[test]
+    fn update_notice_language_on_release_fetched() {
+        let mut r = Rig::new(
+            "upd-lang-fetch",
+            Config {
+                language: Language::En,
+                ..bare()
+            },
+        );
+        r.h.enable_in_app_update();
+        r.event(Event::ReleaseFetched(
+            Ok(r#"{"tag_name":"v99.0.0"}"#.into()),
+        ));
+        assert_eq!(
+            r.host.update_notices[0].0,
+            "TabTile 99.0.0 is available. Click to update."
+        );
+    }
+
+    /// 首次通知未送达，切换界面语言后应按新语言补发同一版本。
+    #[test]
+    fn update_notice_language_on_config_retry() {
+        let mut r = Rig::new("upd-lang-retry", bare());
+        r.h.enable_in_app_update();
+        r.host.update_notice_reply = Some(tabtile_platform::Notice::Failed);
+        r.event(Event::ReleaseFetched(
+            Ok(r#"{"tag_name":"v99.0.0"}"#.into()),
+        ));
+        assert_eq!(r.host.update_notices[0].0, "发现新版本 99.0.0，点击更新。");
+        r.host.update_notice_reply = None;
+        r.apply(Config {
+            language: Language::En,
+            ..bare()
+        });
+        assert_eq!(r.host.update_notices.len(), 2);
+        assert_eq!(
+            r.host.update_notices[1].0,
+            "TabTile 99.0.0 is available. Click to update."
+        );
+    }
+
+    /// 菜单和窗口都跟随界面语言，打开成功不另开浏览器。
+    #[test]
+    fn in_app_menu_click_opens_updater_not_page() {
+        let mut r = update_rig("upd-install");
+        assert_eq!(update_label(&r), Some("发现新版本 99.0.0，安装更新…"));
+        assert_eq!(r.host.update_notices[0].0, "发现新版本 99.0.0，点击更新。");
+        r.apply(Config {
+            language: Language::En,
+            ..bare()
+        });
+        assert_eq!(update_label(&r), Some("Install update 99.0.0…"));
+        r.event(Event::Menu {
+            id: MENU_UPDATE,
+            target: None,
+        });
+        assert_eq!(r.host.updater_opens, [Lang::En]);
+        assert!(r.host.opened.is_empty());
+    }
+
+    /// 失败的这次点击即打开发布页，菜单、设置和后续通知都退回下载。
+    #[test]
+    fn failed_updater_opens_page_and_reverts_entries() {
+        let mut r = update_rig("upd-fail");
+        r.hello(1, Role::Settings);
+        assert!(last_state(&r.sent()).unwrap().1.update.in_app);
+        r.host.updater_error = Some("无法打开更新窗口".into());
+        r.event(Event::Menu {
+            id: MENU_UPDATE,
+            target: None,
+        });
+        let page = "https://github.com/Jason213/TabTile/releases/tag/v99.0.0";
+        assert_eq!(r.host.opened, [page]);
+        assert_eq!(update_label(&r), Some("发现新版本 99.0.0，前往下载…"));
+        assert!(!last_state(&r.sent()).unwrap().1.update.in_app);
+        r.event(Event::Menu {
+            id: MENU_UPDATE,
+            target: None,
+        });
+        assert_eq!(r.host.opened, [page, page]);
+        assert_eq!(r.host.updater_opens, [Lang::Zh]);
+        r.event(Event::ReleaseFetched(
+            Ok(r#"{"tag_name":"v99.1.0"}"#.into()),
+        ));
+        assert_eq!(
+            r.host.update_notices.last().unwrap().0,
+            "发现新版本 99.1.0，点击前往下载。"
+        );
+    }
+
+    /// 首次通知未送达也不能在跳过后补发，重读记录后只提示更高版本。
+    #[test]
+    fn skipped_version_stays_hidden_until_newer() {
+        let mut r = Rig::new("upd-skip", bare());
+        r.h.enable_in_app_update();
+        r.host.update_notice_reply = Some(tabtile_platform::Notice::Failed);
+        r.event(Event::ReleaseFetched(
+            Ok(r#"{"tag_name":"v99.0.0"}"#.into()),
+        ));
+        r.host.update_notice_reply = None;
+        r.hello(1, Role::Settings);
+        r.sent();
+        r.event(Event::UpdateSkipped("99.0.0".into()));
+        assert_eq!(update_label(&r), None);
+        let status = last_state(&r.sent()).unwrap().1.update;
+        assert_eq!(status.skipped.as_deref(), Some("99.0.0"));
+        assert!(status.available.is_none());
+        r.h.updater = Updater::load(r.dir.join("update.json"), env!("CARGO_PKG_VERSION"));
+        r.h.enable_in_app_update();
+        r.apply(bare());
+        assert_eq!(update_label(&r), None);
+        assert_eq!(r.host.update_notices.len(), 1);
+        assert_eq!(r.h.updater.status().skipped.as_deref(), Some("99.0.0"));
+        r.event(Event::ReleaseFetched(
+            Ok(r#"{"tag_name":"v99.1.0"}"#.into()),
+        ));
+        assert_eq!(update_label(&r), Some("发现新版本 99.1.0，安装更新…"));
+        assert_eq!(r.host.update_notices.len(), 2);
+        assert_eq!(r.h.updater.status().skipped, None);
+    }
+
+    /// 清单领先于缓存时，旧菜单和之后查到的同版都要隐藏。
+    #[test]
+    fn skip_records_window_version_not_menu_version() {
+        let mut r = update_rig("upd-newer-window");
+        r.event(Event::UpdateSkipped("99.1.0".into()));
+        assert_eq!(update_label(&r), None);
+        let saved = std::fs::read_to_string(r.dir.join("update.json")).unwrap();
+        assert_eq!(
+            tabtile_core::update::parse_record(&saved)
+                .skipped
+                .as_deref(),
+            Some("99.1.0")
+        );
+        r.event(Event::ReleaseFetched(
+            Ok(r#"{"tag_name":"v99.1.0"}"#.into()),
+        ));
+        assert_eq!(update_label(&r), None);
+        assert_eq!(r.host.update_notices.len(), 1);
+    }
+
+    /// 跳过后再点已送达的旧通知，只打开通知自己的发布页。
+    #[test]
+    fn old_notice_without_update_opens_its_page() {
+        let mut r = update_rig("upd-old-notice");
+        r.event(Event::UpdateSkipped("99.0.0".into()));
+        let old = "https://github.com/Jason213/TabTile/releases/tag/v98.0.0";
+        r.event(Event::UpdateNoticeClicked(old.into()));
+        assert_eq!(r.host.opened, [old]);
+        assert!(r.host.updater_opens.is_empty());
+    }
+
+    /// 有更新时，点通知与点菜单使用同一更新窗口；启动失败时回退到当前版本的发布页。
+    #[test]
+    fn notice_click_opens_updater_when_available() {
+        let mut r = update_rig("upd-notice-install");
+        r.event(Event::UpdateNoticeClicked(
+            r.host.update_notices[0].1.clone(),
+        ));
+        assert_eq!(r.host.updater_opens, [Lang::Zh]);
+        assert!(r.host.opened.is_empty());
+        r.host.updater_error = Some("无法打开更新窗口".into());
+        r.event(Event::UpdateNoticeClicked(
+            "https://example.com/v98.0.0".into(),
+        ));
+        assert_eq!(
+            r.host.opened,
+            ["https://github.com/Jason213/TabTile/releases/tag/v99.0.0"]
+        );
+        assert_eq!(update_label(&r), Some("发现新版本 99.0.0，前往下载…"));
+    }
+
+    /// 未启用应用内更新时，入口保留下载文案，通知仍使用自身的网址。
+    #[test]
+    fn not_in_app_keeps_download_texts_and_actions() {
+        let mut r = Rig::new("upd-download", bare());
+        r.event(Event::ReleaseFetched(
+            Ok(r#"{"tag_name":"v99.0.0"}"#.into()),
+        ));
+        assert!(!r.h.updater.status().in_app);
+        assert_eq!(update_label(&r), Some("发现新版本 99.0.0，前往下载…"));
+        assert_eq!(
+            r.host.update_notices[0].0,
+            "发现新版本 99.0.0，点击前往下载。"
+        );
+        let old = "https://github.com/Jason213/TabTile/releases/tag/v98.0.0";
+        r.event(Event::UpdateNoticeClicked(old.into()));
+        r.event(Event::Menu {
+            id: MENU_UPDATE,
+            target: None,
+        });
+        assert_eq!(
+            r.host.opened,
+            [
+                old,
+                "https://github.com/Jason213/TabTile/releases/tag/v99.0.0"
+            ]
+        );
+        assert!(r.host.updater_opens.is_empty());
+    }
+
+    /// 安装程序请求退出时，按正常退出处理。
+    #[test]
+    fn quit_for_update_quits_host() {
+        let mut r = Rig::new("upd-quit", bare());
+        r.event(Event::QuitForUpdate);
+        assert_eq!(r.host.quits, 1);
+    }
+
+    /// 安装请求仅接受设置连接，失败时同样推送降级后的状态。
+    #[test]
+    fn install_update_message_opens_updater() {
+        let mut r = update_rig("upd-ipc");
+        r.hello(2, Role::Launcher);
+        r.send(2, ClientMsg::InstallUpdate);
+        assert!(r.host.updater_opens.is_empty());
+        r.hello(1, Role::Settings);
+        r.sent();
+        r.send(1, ClientMsg::InstallUpdate);
+        assert_eq!(r.host.updater_opens, [Lang::Zh]);
+        assert!(r.host.opened.is_empty());
+        r.host.updater_error = Some("无法加载".into());
+        r.send(1, ClientMsg::InstallUpdate);
+        assert_eq!(
+            r.host.opened,
+            ["https://github.com/Jason213/TabTile/releases/tag/v99.0.0"]
+        );
+        assert_eq!(update_label(&r), Some("发现新版本 99.0.0，前往下载…"));
+        assert!(!last_state(&r.sent()).unwrap().1.update.in_app);
+    }
 
     #[test]
     fn started_arms_update_timer() {

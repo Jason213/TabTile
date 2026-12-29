@@ -38,6 +38,8 @@ fn main() {
             tabtile_platform::debug_drop_hook_after(vk, dir == "down", n);
         }
     }
+    // 安装后重新启动不携带命令行参数，显式指定配置路径的实例只打开下载页。
+    let default_config = config.is_none();
     let config = config.unwrap_or_else(|| tabtile_platform::config_dir().join("config.json"));
     tabtile_platform::init_process();
     let log_dir = config
@@ -103,6 +105,9 @@ fn main() {
         })
     });
     let mut handler = AppHandler::new(report.config, config, log_dir, bridge, first_run);
+    if default_config && tabtile_platform::updater_installed() {
+        handler.enable_in_app_update();
+    }
     if let Some(reason) = unreadable {
         handler.config_unreadable(reason);
     }

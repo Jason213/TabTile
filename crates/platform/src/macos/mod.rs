@@ -24,6 +24,7 @@ mod tabs;
 mod thumbs;
 mod tracking;
 mod update;
+mod updater;
 mod windows;
 mod wininfo;
 
@@ -45,6 +46,7 @@ pub use tabs::{
     tabs_blocking,
 };
 pub use update::{fetch_release, open_url};
+pub use updater::updater_installed;
 pub use windows::{
     activate, ax_cache_contains, perform, raise_behind, refresh_window_info,
     refresh_window_info_blocking, remote_token_create_times, snapshot,

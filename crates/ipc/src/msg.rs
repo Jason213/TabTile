@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 pub use tabtile_core::binding::BindingTarget;
 
 /// 协议版本；设置程序与常驻程序来自同一安装包，正常一致。增减消息时加一。
-pub const PROTOCOL: u32 = if cfg!(target_os = "macos") { 5 } else { 4 };
+pub const PROTOCOL: u32 = if cfg!(target_os = "macos") { 6 } else { 5 };
 
 /// 连接方身份：设置窗口，或把“打开设置”转发给已运行实例的第二个实例。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +75,8 @@ pub enum ClientMsg {
     ShowDisplayNumbers {
         on: bool,
     },
+    /// 设置窗口请求安装更新，版本和打开方式由常驻程序决定。
+    InstallUpdate,
     /// 退出常驻程序（设置窗口的“退出 TabTile”）；设置程序随连接断开退出。
     Quit,
 }
@@ -175,8 +177,14 @@ pub struct ConflictInfo {
 pub struct UpdateStatus {
     /// 最近一次成功检查的时间（Unix 秒）；从未成功为 None。
     pub last_check: Option<u64>,
-    /// 比当前版本新的最新正式发布；没有时为 None（不看自动检查开关）。
+    /// 高于当前版本和跳过版本的最新正式发布，不看自动检查开关。
     pub available: Option<NewVersion>,
+    /// 常驻程序可打开应用内更新窗口，缺省时只提供下载页。
+    #[serde(default)]
+    pub in_app: bool,
+    /// 没有可提示的新版时，仍高于当前版本的已跳过版本号，不带 `v`。
+    #[serde(default)]
+    pub skipped: Option<String>,
 }
 
 /// 一个可下载的新版本。
@@ -254,13 +262,38 @@ mod tests {
     /// 旧状态缺少语言字段时仍可读取，连接版本使用新协议号。
     #[test]
     fn protocol_bumped() {
-        assert_eq!(PROTOCOL, if cfg!(target_os = "macos") { 5 } else { 4 });
+        assert_eq!(PROTOCOL, if cfg!(target_os = "macos") { 6 } else { 5 });
         let mut json = serde_json::to_value(state(LoginState::Off)).unwrap();
         json.as_object_mut().unwrap().remove("lang");
         assert_eq!(
             serde_json::from_value::<State>(json).unwrap().lang,
             tabtile_core::i18n::Lang::Zh
         );
+    }
+
+    /// 旧的更新状态保留发布页，默认使用下载动作且没有跳过记录。
+    #[test]
+    fn old_update_status_defaults_to_download() {
+        let old = serde_json::json!({
+            "last_check": 123,
+            "available": { "version": "1.2.0", "page": "https://example.com/v1.2.0" }
+        });
+        let status: UpdateStatus = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(status).unwrap(),
+            serde_json::json!({
+                "last_check": 123, "available": old["available"],
+                "in_app": false, "skipped": null
+            })
+        );
+    }
+
+    /// 设置程序只发送安装意图，不指定下载地址或版本。
+    #[test]
+    fn install_update_has_no_payload() {
+        let json = serde_json::json!({"type": "install_update"});
+        let msg: ClientMsg = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(msg).unwrap(), json);
     }
 
     /// 旧状态缺少显示器字段时仍可读取，结果为空列表。
