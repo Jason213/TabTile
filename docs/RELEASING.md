@@ -75,6 +75,10 @@ If the update key is lost, installed Windows copies need a manual upgrade. On ma
 3. On macOS, install over the previous version and confirm the layout shortcuts still work without granting Accessibility again. On Windows, run the installer while TabTile is running, reopen the app and check that settings are preserved. Confirm the portable zip has no `WinSparkle.dll`.
 4. Publish the stable draft as the latest release on GitHub, or run `gh release edit v<version> --draft=false --latest`. The app reads both platform feeds through `releases/latest/download/`. Keep candidates marked as prereleases.
 
+If the release job stops while uploading files, it can leave an incomplete draft. While the release is still a draft, delete it but keep the tag with `gh release delete <tag>`, then re-run the failed job. Do not mix files from different runs.
+
+A release candidate carries the same version number as the final release, so a computer running `v1.2.0-rc.1` is not offered `v1.2.0`. Install the final release over it manually.
+
 When a release candidate is no longer needed, delete it together with its tag: `gh release delete v<version>-rc.<n> --cleanup-tag`.
 
 ---
@@ -153,5 +157,9 @@ gh secret set UPDATE_ED25519_PRIVATE_KEY < "$HOME/TabTile-signing/TabTile-update
 2. 确认两份 XML 各有一条记录，含双语说明，版本号与工作区一致，不带标签前缀和候选后缀。逐包核对下载地址使用实际标签（保留候选后缀），长度和 Ed25519 签名与包匹配。macOS 清单指向 DMG，最低系统为 14.0。Windows 清单指向 x64 与 ARM64 安装程序，参数均为 `/SILENT /SP- /UPDATED`。两份清单都不应指向 zip。
 3. 在 macOS 上覆盖安装旧版本，确认布局快捷键仍然可用，不需要重新授权辅助功能。在 Windows 上，趁 TabTile 正在运行时运行安装程序，重开应用后确认配置保留。检查免安装 zip 中没有 `WinSparkle.dll`。
 4. 在 GitHub 上把正式版草稿发布为最新版，或运行 `gh release edit v<版本> --draft=false --latest`。应用通过 `releases/latest/download/` 读取各平台清单。候选版仍须标记为预发布。
+
+发布任务如果在上传文件时中断，可能留下不完整的草稿。趁它还是草稿，用 `gh release delete <标签>` 删除草稿并保留标签，再重跑失败的任务。不要混用不同批次的文件。
+
+候选版和正式版的版本号相同，装了 `v1.2.0-rc.1` 的电脑不会收到 `v1.2.0` 的更新提示，需要手动覆盖安装正式版。
 
 不再需要候选版时，连同标签一起删除：`gh release delete v<版本>-rc.<n> --cleanup-tag`。
