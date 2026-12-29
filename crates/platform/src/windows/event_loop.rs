@@ -32,7 +32,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 use super::foreground::ForegroundHistory;
 use super::{
     Window, altgr, class_name, exe_name, hookrt, keymap, layout_target, numbers, overlay,
-    process_id, rawinput, snapshot,
+    process_id, rawinput, snapshot, updater,
 };
 use crate::{
     Bitmap, Display, Event, Handler, HotkeyError, MenuItem, OverlayModel, SwitcherPolicy,
@@ -188,6 +188,11 @@ impl Control {
         }
         BALLOON_URL.with_borrow_mut(|u| *u = Some(url.to_owned()));
         crate::Notice::Shown
+    }
+
+    /// 请求显示更新窗口，首次加载时使用界面语言，启动失败则返回原因。
+    pub fn show_updater(&mut self, lang: tabtile_core::i18n::Lang) -> Result<(), String> {
+        updater::show(lang)
     }
 
     /// 在托盘图标上弹出气泡，返回系统是否接受。
@@ -803,6 +808,7 @@ pub fn run(handler: Box<dyn Handler>) {
                 DispatchMessageW(&msg);
             }
         }
+        updater::cleanup();
         CONTROL.with_borrow_mut(|c| {
             if let Some(c) = c.as_mut() {
                 c.unregister_all_hotkeys();

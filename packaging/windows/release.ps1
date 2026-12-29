@@ -1,6 +1,6 @@
 # 在仓库根目录、Windows 上为一个架构打出发布产物：生成许可清单，构建，核对许可覆盖范围与编译产物一致，
 # 再打按当前用户安装的安装包和免安装 zip。
-# 用法：release.ps1 -Arch <arm64|x64> -AppName <名> -AppId <标识> -Version <版本> -Iscc <ISCC.exe 路径> -OutDir <目录>
+# 用法：release.ps1 -Arch <arm64|x64> -AppName <名> -AppId <标识> -Version <版本> -Iscc <ISCC.exe 路径> -OutDir <目录> -WinSparkle <解压目录>
 # 产物：<OutDir>\<AppName>-<Version>-windows-<Arch>-setup.exe 与同名 .zip。需要 PATH 里有 cargo、cargo-about 与 python。
 param(
     [Parameter(Mandatory = $true)][ValidateSet('arm64', 'x64')][string]$Arch,
@@ -8,7 +8,8 @@ param(
     [Parameter(Mandatory = $true)][string]$AppId,
     [Parameter(Mandatory = $true)][string]$Version,
     [Parameter(Mandatory = $true)][string]$Iscc,
-    [Parameter(Mandatory = $true)][string]$OutDir
+    [Parameter(Mandatory = $true)][string]$OutDir,
+    [Parameter(Mandatory = $true)][string]$WinSparkle
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,6 +21,10 @@ $repo = (Get-Location).Path
 $name = "$AppName-$Version-windows-$Arch"
 
 if (-not (Test-Path -LiteralPath $Iscc -PathType Leaf)) { throw "ISCC.exe not found: $Iscc" }
+$WinSparkle = (Resolve-Path -LiteralPath $WinSparkle).Path
+$dllArch = @{ arm64 = 'ARM64'; x64 = 'x64' }[$Arch]
+$dll = Join-Path $WinSparkle "$dllArch\Release\WinSparkle.dll"
+if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) { throw "WinSparkle.dll not found: $dll" }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $OutDir = (Resolve-Path -LiteralPath $OutDir).Path
 $work = Join-Path ([IO.Path]::GetTempPath()) "tabtile-release-$Arch-$([guid]::NewGuid().ToString('N'))"
@@ -35,7 +40,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "cargo about failed for $crate (exit $LASTEXITCODE)" }
     }
     # 用 UTF-8 模式运行：脚本会打印中文进度，输出被重定向时 Python 默认用系统 ANSI 代码页编码，英文系统（cp1252）上会因无法编码中文而退出。
-    & python -X utf8 -B packaging\windows\licenses.py $work $Arch
+    & python -X utf8 -B packaging\windows\licenses.py $work $Arch $WinSparkle
     if ($LASTEXITCODE -ne 0) { throw "licenses.py failed (exit $LASTEXITCODE)" }
 
     Write-Output "Building $target"
@@ -67,11 +72,19 @@ try {
     }
     Copy-Item -LiteralPath "$work\THIRD-PARTY-LICENSES", "$repo\LICENSE", "$repo\NOTICE" -Destination $payload
 
+    # 安装版用 DLL 区分于免安装版，不能把它放进共享的 payload。
     & $Iscc "/O$work" "/F$name-setup" "--define=AppId=$AppId" "--define=AppName=$AppName" "--define=AppVersion=$Version" `
-        "--define=Architecture=$architecture" "--define=Payload=$payload" "$repo\packaging\windows\tabtile.iss"
+        "--define=Architecture=$architecture" "--define=Payload=$payload" "--define=WinSparkle=$dll" "$repo\packaging\windows\tabtile.iss"
     if ($LASTEXITCODE -ne 0) { throw "ISCC failed for $target (exit $LASTEXITCODE)" }
 
     Compress-Archive -Path "$payload\*" -DestinationPath "$work\$name.zip"
+    $zip = [System.IO.Compression.ZipFile]::OpenRead("$work\$name.zip")
+    try {
+        if ($zip.Entries.Name -contains 'WinSparkle.dll') { throw "Unexpected WinSparkle.dll in $name.zip" }
+    }
+    finally {
+        $zip.Dispose()
+    }
     Copy-Item -LiteralPath "$work\$name-setup.exe", "$work\$name.zip" -Destination $OutDir
 }
 finally {
