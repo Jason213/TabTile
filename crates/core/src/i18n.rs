@@ -87,6 +87,10 @@ labels! {
     FIELD_STYLE => "样式", "Style";
     FIELD_RELEASE => "松开按住键时", "On modifier release";
     VERSION_MISMATCH => "设置程序与 TabTile 版本不一致，请重新安装。", "Settings and TabTile are different versions. Reinstall TabTile.";
+    REOPEN_PROMPT => "TabTile 已更新，但旧版本还在运行。退出并重新打开后，就能使用设置。", "TabTile was updated, but the old version is still running. Quit and reopen it to use Settings.";
+    REOPENING => "正在重新打开 TabTile…", "Reopening TabTile…";
+    REOPEN_QUIT_FAILED => "旧版本没有退出。请关闭此窗口，在“活动监视器”里退出 TabTile，再重新打开。", "The old version did not quit. Close this window, quit TabTile in Activity Monitor, then open it again.";
+    REOPEN_LAUNCH_FAILED => "旧版本已退出，但没能打开新版本。请关闭此窗口，再从“应用程序”里打开 TabTile。", "The old version quit, but the new one did not open. Close this window, then open TabTile from Applications.";
     APP_UNKNOWN => "无法识别这个应用。", "Could not identify this app.";
     APP_LISTED => "这个应用已在列表中。", "This app is already listed.";
     NEXT_SCREEN => "下一块显示器", "Next display";

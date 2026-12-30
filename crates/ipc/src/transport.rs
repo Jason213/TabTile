@@ -4,9 +4,11 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
+use interprocess::ConnectWaitMode;
 use interprocess::local_socket::prelude::*;
-use interprocess::local_socket::{ListenerOptions, Name, Stream};
+use interprocess::local_socket::{ConnectOptions, ListenerOptions, Name, Stream};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -109,6 +111,21 @@ pub fn connect(endpoint: &str) -> io::Result<(Sender, Receiver)> {
     Ok(split(Stream::connect(name(endpoint)?)?))
 }
 
+/// 短请求连接到 `endpoint`，建连超时返回错误。macOS 上也限制单次读写，
+/// 避免转发方等不到回复而返回后，读线程仍无限期持有连接。
+pub fn connect_timeout(endpoint: &str, timeout: Duration) -> io::Result<(Sender, Receiver)> {
+    let stream = ConnectOptions::new()
+        .name(name(endpoint)?)
+        .wait_mode(ConnectWaitMode::Timeout(timeout))
+        .connect_sync()?;
+    #[cfg(target_os = "macos")]
+    {
+        stream.set_recv_timeout(Some(timeout))?;
+        stream.set_send_timeout(Some(timeout))?;
+    }
+    Ok(split(stream))
+}
+
 /// 把一个连接分成发送与接收两端（共享同一个流，`&Stream` 可读可写）。
 /// 两端都丢弃后连接才关闭；只丢弃发送端不会让对端读到结束。
 fn split(stream: Stream) -> (Sender, Receiver) {
@@ -145,6 +162,31 @@ impl Sender {
 pub struct Receiver(BufReader<Shared>);
 
 impl Receiver {
+    /// 等到对端关闭写入端；超出 `deadline` 或读取出错都不能确认退出。
+    /// 退出期间旧协议可能推送本端无法解析的消息，只丢弃字节，不依赖消息格式。
+    #[cfg(target_os = "macos")]
+    pub fn wait_for_close(mut self, deadline: std::time::Instant) -> io::Result<()> {
+        // macOS 上对端已关闭时再设置接收超时会返回 EINVAL；非阻塞读取仍能确认文件尾。
+        self.0.get_ref().0.set_nonblocking(true)?;
+        loop {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            match self.0.fill_buf() {
+                Ok([]) => return Ok(()),
+                Ok(bytes) => {
+                    let len = bytes.len();
+                    self.0.consume(len);
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(remaining.min(Duration::from_millis(25)));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
     /// 读下一条消息：对端关闭返回 `Ok(None)`；一行不是合法 JSON 返回 `InvalidData`。
     pub fn recv<T: DeserializeOwned>(&mut self) -> io::Result<Option<T>> {
         let mut line = String::new();

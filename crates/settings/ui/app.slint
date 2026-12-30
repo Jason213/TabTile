@@ -67,6 +67,8 @@ component QuitDialog inherits Rectangle {
     init => { keys.focus(); }
 }
 
+export enum ReopenState { unavailable, available, reopening, failed }
+
 export component AppWindow inherits Window {
     title: @tr("TabTile 设置");
     preferred-width: 920px;
@@ -86,8 +88,10 @@ export component AppWindow inherits Window {
     }
     // 收到第一份状态之前不显示可编辑控件。
     in property <bool> ready;
-    // 非空时整窗显示这段文字（连不上、版本不一致），只能关闭。
+    // 非空时整窗显示这段文字（连不上、版本不一致）。
     in property <string> fatal;
+    in property <ReopenState> reopen-state;
+    callback reopen();
     in property <string> status: @tr("修改即时生效");
     in property <bool> status-error;
     in property <string> banner;
@@ -333,7 +337,7 @@ export component AppWindow inherits Window {
     }
 
     HorizontalLayout {
-        visible: root.page != 9;
+        visible: root.page != 9 && root.fatal == "";
         // 左侧导航：应用图标与运行状态、三组导航、底部“退出”。点过导航后，上下方向键切换页面（9 是引导页，macOS 的 10 插在 7 和 8 之间）。
         Rectangle {
             width: 216px;
@@ -711,16 +715,34 @@ export component AppWindow inherits Window {
         }
         cancel => { root.quit-open = false; }
     }
-    // 连不上或版本不一致：整窗提示，只能关闭。
+    // 整窗提示。重开期间保留两个按钮的位置，失败后只允许关闭。
     if root.fatal != "": Rectangle {
         background: Palette.background;
         VerticalLayout {
+            width: min(480px, parent.width - 48px);
+            x: (parent.width - self.width) / 2;
             alignment: center;
             spacing: 16px;
-            Text { text: root.fatal; font-size: 16px; horizontal-alignment: center; }
+            Text {
+                text: root.fatal;
+                font-size: 16px;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
             HorizontalLayout {
                 alignment: center;
-                Button { text: @tr("关闭"); clicked => { root.quit(); } }
+                spacing: 8px;
+                Button {
+                    text: @tr("关闭");
+                    enabled: root.reopen-state != ReopenState.reopening;
+                    clicked => { root.quit(); }
+                }
+                if root.mac && (root.reopen-state == ReopenState.available || root.reopen-state == ReopenState.reopening): Button {
+                    text: @tr("退出并重新打开");
+                    primary: true;
+                    enabled: root.reopen-state == ReopenState.available;
+                    clicked => { root.reopen(); }
+                }
             }
         }
     }

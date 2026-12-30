@@ -201,10 +201,15 @@ msgctxt "AppWindow"
 msgid "正在读取设置…"
 msgstr "Loading settings…"
 
-#: ui/app.slint:438
+#: ui/app.slint:736
 msgctxt "AppWindow"
 msgid "关闭"
 msgstr "Close"
+
+#: ui/app.slint:741
+msgctxt "AppWindow"
+msgid "退出并重新打开"
+msgstr "Quit and Reopen"
 
 #: ui/app_picker.slint:31
 msgctxt "AppPicker"

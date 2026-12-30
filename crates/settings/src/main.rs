@@ -1,10 +1,12 @@
 //! TabTile 设置程序：由常驻进程以 `--ipc <地址>` 启动，只做显示与文件对话框；修改以整份配置提交给常驻进程，
-//! 界面以常驻进程回传的状态为准。不能单独启动；常驻进程退出导致连接断开时窗口随之关闭。
+//! 界面以常驻进程回传的状态为准。不能单独启动；除重开流程外，常驻进程断开时窗口随之关闭。
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod conn;
 mod layout_icons;
 mod model;
+#[cfg(target_os = "macos")]
+mod reopen;
 mod samples;
 
 use std::cell::RefCell;
@@ -58,8 +60,11 @@ struct App {
     model: Model,
     conn: Conn,
     ui: slint::Weak<AppWindow>,
-    /// 已收到版本一致的 Hello。
+    /// 首条消息决定握手结果，之后的推送不能改变它。
     hello: Option<Hello>,
+    /// 重开时交给系统的应用包，点击后移交给后台线程。
+    #[cfg(target_os = "macos")]
+    bundle: Option<PathBuf>,
     /// 自定义尺寸编辑框正在编辑的下标；新增时为 `None`。
     editing: Option<usize>,
     /// 打开编辑框时设置窗口所在显示器的逻辑尺寸（示意预览用）；取不到时为 `None`。
@@ -146,6 +151,10 @@ impl App {
             conn,
             ui: ui.as_weak(),
             hello: None,
+            #[cfg(target_os = "macos")]
+            bundle: std::env::current_exe()
+                .ok()
+                .and_then(|exe| reopen::app_bundle(&exe).map(Path::to_owned)),
             editing: None,
             screen: None,
             select_new_set: false,
@@ -163,6 +172,44 @@ impl App {
         }
     }
 
+    /// 重开期间原连接必然断开，迟到的断连通知也不能清掉失败提示。
+    fn on_close(&self) {
+        if let Some(ui) = self.ui.upgrade()
+            && !matches!(
+                ui.get_reopen_state(),
+                ReopenState::Reopening | ReopenState::Failed
+            )
+        {
+            ui.invoke_quit();
+        }
+    }
+
+    /// 只在版本不一致且位于应用包内时，交出一次重开所需的协议号和路径。
+    #[cfg(target_os = "macos")]
+    fn begin_reopen(&mut self) -> Option<(u32, PathBuf)> {
+        let Some(Hello::Mismatch(Some(protocol))) = self.hello else {
+            return None;
+        };
+        let ui = self.ui.upgrade()?;
+        let bundle = self.bundle.take()?;
+        ui.set_reopen_state(ReopenState::Reopening);
+        ui.set_fatal(i18n::REOPENING.text(self.model.lang).into());
+        Some((protocol, bundle))
+    }
+
+    /// 仅新端已确认打开设置时关闭旧窗口，失败则保留对应的手动恢复说明。
+    #[cfg(target_os = "macos")]
+    fn finish_reopen(&self, result: Result<(), reopen::Failure>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let label = match result {
+            Ok(()) => return ui.invoke_quit(),
+            Err(reopen::Failure::DidNotQuit) => i18n::REOPEN_QUIT_FAILED,
+            Err(reopen::Failure::DidNotOpen) => i18n::REOPEN_LAUNCH_FAILED,
+        };
+        ui.set_reopen_state(ReopenState::Failed);
+        ui.set_fatal(label.text(self.model.lang).into());
+    }
+
     /// 处理常驻进程的一条消息。
     fn on_msg(&mut self, msg: ServerMsg) {
         let Some(ui) = self.ui.upgrade() else { return };
@@ -170,15 +217,21 @@ impl App {
             None => {
                 let h = on_hello(&msg);
                 self.hello = Some(h);
-                if h == Hello::Mismatch {
-                    ui.set_fatal(i18n::VERSION_MISMATCH.text(self.model.lang).into());
-                } else {
+                match h {
                     // 握手前可能已点进显示器页。
-                    self.sync_page();
+                    Hello::Ok => self.sync_page(),
+                    #[cfg(target_os = "macos")]
+                    Hello::Mismatch(Some(_)) if self.bundle.is_some() => {
+                        ui.set_reopen_state(ReopenState::Available);
+                        ui.set_fatal(i18n::REOPEN_PROMPT.text(self.model.lang).into());
+                    }
+                    Hello::Mismatch(_) => {
+                        ui.set_fatal(i18n::VERSION_MISMATCH.text(self.model.lang).into())
+                    }
                 }
                 return;
             }
-            Some(Hello::Mismatch) => return,
+            Some(Hello::Mismatch(_)) => return,
             Some(Hello::Ok) => {}
         }
         match msg {
@@ -1449,16 +1502,14 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.set_unified_titlebar(cfg!(target_os = "macos"));
     show_sample_texts(&ui, lang);
     load_sample_icons(&ui);
-    let connected = endpoint.and_then(|ep| {
+    let connected = endpoint.as_deref().and_then(|ep| {
         conn::start(
-            &ep,
+            ep,
             |msg| {
                 let _ = slint::invoke_from_event_loop(move || with_app(|a| a.on_msg(msg)));
             },
             || {
-                let _ = slint::invoke_from_event_loop(|| {
-                    let _ = slint::quit_event_loop();
-                });
+                let _ = slint::invoke_from_event_loop(|| with_app(|a| a.on_close()));
             },
         )
         .ok()
@@ -1468,6 +1519,40 @@ fn main() -> Result<(), slint::PlatformError> {
         Some(conn) => APP.with_borrow_mut(|app| {
             *app = Some(App::new(&ui, conn, lang));
         }),
+    }
+
+    #[cfg(target_os = "macos")]
+    if let Some(endpoint) = endpoint {
+        // 设置窗口和主程序同属一个应用包，普通 open 只会激活当前窗口，必须用 -n 启动新实例。
+        let open = |bundle: &Path| {
+            if let Ok(mut child) = std::process::Command::new("/usr/bin/open")
+                .arg("-n")
+                .arg(bundle)
+                .spawn()
+            {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+        };
+        ui.on_reopen(move || {
+            with_app(|app| {
+                let Some((protocol, bundle)) = app.begin_reopen() else {
+                    return;
+                };
+                let endpoint = endpoint.clone();
+                std::thread::spawn(move || {
+                    let timing = reopen::Timing {
+                        quit: Duration::from_secs(10),
+                        launch: Duration::from_secs(15),
+                    };
+                    let result = reopen::run(&endpoint, protocol, timing, || open(&bundle));
+                    let _ = slint::invoke_from_event_loop(move || {
+                        with_app(|a| a.finish_reopen(result))
+                    });
+                });
+            });
+        });
     }
 
     ui.on_language_changed(|i| {

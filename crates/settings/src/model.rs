@@ -35,15 +35,16 @@ pub trait Outbox {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hello {
     Ok,
-    /// 版本不一致（或第一条不是 Hello）：提示后退出，不发送任何修改。
-    Mismatch,
+    /// 版本不一致时保留对端协议号；首条不是 Hello 时无法确定版本。
+    Mismatch(Option<u32>),
 }
 
 /// 常驻进程的第一条消息是否为版本一致的 `Hello`。
 pub fn on_hello(msg: &ServerMsg) -> Hello {
     match msg {
         ServerMsg::Hello { protocol } if *protocol == PROTOCOL => Hello::Ok,
-        _ => Hello::Mismatch,
+        ServerMsg::Hello { protocol } => Hello::Mismatch(Some(*protocol)),
+        _ => Hello::Mismatch(None),
     }
 }
 
@@ -1637,13 +1638,21 @@ mod tests {
             on_hello(&ServerMsg::Hello {
                 protocol: PROTOCOL + 1
             }),
-            Hello::Mismatch
+            Hello::Mismatch(Some(PROTOCOL + 1))
         );
-        assert_eq!(on_hello(&ServerMsg::Raise { page: None }), Hello::Mismatch);
         let mut m = Model::default();
         let out = Sent::default();
         assert!(m.edit(&out, |c| set_gap(c, "8")).is_err());
         assert!(out.0.borrow().is_empty());
+    }
+
+    /// 不能从非握手消息推断对端版本。
+    #[test]
+    fn non_hello_has_no_protocol() {
+        assert_eq!(
+            on_hello(&ServerMsg::Raise { page: None }),
+            Hello::Mismatch(None)
+        );
     }
 
     // ---- 布局快捷键与自定义尺寸 ----

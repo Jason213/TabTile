@@ -2,11 +2,12 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use std::path::PathBuf;
+use std::time::Duration;
 
-use tabtile::bridge::{Bridge, forward_open_settings};
+use tabtile::bridge::Bridge;
 use tabtile::handler::AppHandler;
 use tabtile_core::config::{LoadSource, load, save_atomic};
-use tabtile_ipc::ListenError;
+use tabtile_ipc::{ListenError, forward_open_settings};
 
 /// 入口：解析 `--config <path>`；macOS 另有 `--cmdtab-record-dir <dir>`，供集成测试启动的实例把 ⌘Tab 恢复记录放到隔离目录
 /// （不指定时在配置目录，与 `--config` 无关，换配置启动也能恢复上次异常退出留下的系统位）；debug 构建的 Windows 另有
@@ -56,7 +57,7 @@ fn main() {
         (ep, listened)
     });
     if let Ok((ep, Err(ListenError::AlreadyRunning))) = &ipc {
-        match forward_open_settings(ep) {
+        match forward_open_settings(ep, Duration::from_secs(3)) {
             Ok(()) => {
                 log::info!("app: forwarded to running instance");
                 std::process::exit(0);

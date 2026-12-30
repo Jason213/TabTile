@@ -3817,3 +3817,174 @@ mod hyper {
         assert_eq!(kept_notice(&plan, &clear, Lang::Zh), None);
     }
 }
+
+/// 临时连接只给设置窗口提供握手上下文，不会启动或连接常驻程序。
+fn mismatch_app(ui: &AppWindow, name: &str, lang: Lang) -> App {
+    let ep = tabtile_ipc::endpoint_for(Path::new(&format!(
+        "settings-mismatch-{}-{name}",
+        std::process::id()
+    )));
+    let listener = tabtile_ipc::listen(&ep).unwrap();
+    let conn = conn::start(&ep, |_| {}, || {}).unwrap();
+    let _peer = listener.accept().unwrap();
+    App::new(ui, conn, lang)
+}
+
+/// 非握手消息和包外运行仍只提示重新安装，后续消息不能改变第一次握手的判断。
+#[test]
+fn mismatch_without_reopen_keeps_close_only() {
+    use i_slint_backend_testing::ElementHandle;
+    i_slint_backend_testing::init_no_event_loop();
+    for (name, first) in [
+        ("non-hello", ServerMsg::Raise { page: None }),
+        (
+            "unbundled",
+            ServerMsg::Hello {
+                protocol: tabtile_ipc::PROTOCOL + 1,
+            },
+        ),
+    ] {
+        let ui = zh_window();
+        ui.set_mac(cfg!(target_os = "macos"));
+        let mut app = mismatch_app(&ui, name, Lang::Zh);
+        #[cfg(target_os = "macos")]
+        if name == "non-hello" {
+            app.bundle = Some("/tmp/TabTile.app".into());
+        }
+        app.on_msg(first);
+        app.on_msg(ServerMsg::Hello { protocol: 4 });
+        ui.show().unwrap();
+        assert_eq!(
+            ui.get_fatal(),
+            "设置程序与 TabTile 版本不一致，请重新安装。"
+        );
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&ui, "关闭").count(),
+            1
+        );
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&ui, "退出并重新打开").count(),
+            0
+        );
+    }
+}
+
+/// 普通断连关闭设置；重开期间旧连接断开不能中止后台操作，只有新端确认才能退出。
+#[cfg(target_os = "macos")]
+#[test]
+fn disconnect_waits_for_reopen_result() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = zh_window();
+    ui.set_mac(true);
+    let mut app = mismatch_app(&ui, "disconnect", Lang::Zh);
+    let closed = Rc::new(Cell::new(false));
+    let observed = closed.clone();
+    ui.on_quit(move || observed.set(true));
+    app.on_close();
+    assert!(closed.replace(false));
+    app.bundle = Some("/tmp/TabTile.app".into());
+    app.on_msg(ServerMsg::Hello { protocol: 5 });
+    assert_eq!(
+        ui.get_fatal(),
+        "TabTile 已更新，但旧版本还在运行。退出并重新打开后，就能使用设置。"
+    );
+    assert_eq!(
+        app.begin_reopen(),
+        Some((5, PathBuf::from("/tmp/TabTile.app")))
+    );
+    app.on_close();
+    assert!(!closed.get());
+    app.finish_reopen(Ok(()));
+    assert!(closed.get());
+}
+
+/// 最小宽度下长英文必须换行且不能挤出窗口；只接受一次重开，失败后允许手动关闭。
+#[cfg(target_os = "macos")]
+#[test]
+fn reopen_buttons_and_english_at_minimum_width() {
+    use i_slint_backend_testing::ElementHandle;
+    use slint::platform::PointerEventButton;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    i_slint_backend_testing::init_no_event_loop();
+    for (name, failure, message) in [
+        (
+            "quit",
+            reopen::Failure::DidNotQuit,
+            "The old version did not quit. Close this window, quit TabTile in Activity Monitor, then open it again.",
+        ),
+        (
+            "open",
+            reopen::Failure::DidNotOpen,
+            "The old version quit, but the new one did not open. Close this window, then open TabTile from Applications.",
+        ),
+    ] {
+        let ui = new_window().unwrap();
+        select_language(Lang::En).unwrap();
+        ui.set_mac(true);
+        let mut app = mismatch_app(&ui, name, Lang::En);
+        app.bundle = Some("/tmp/TabTile.app".into());
+        app.on_msg(ServerMsg::Hello { protocol: 5 });
+        let app = Rc::new(RefCell::new(app));
+        let calls = Rc::new(Cell::new(0));
+        let observed = calls.clone();
+        let target = app.clone();
+        ui.on_reopen(move || {
+            observed.set(observed.get() + 1);
+            assert!(target.borrow_mut().begin_reopen().is_some());
+        });
+        let closed = Rc::new(Cell::new(false));
+        let observed = closed.clone();
+        ui.on_quit(move || observed.set(true));
+        ui.window().set_size(slint::LogicalSize::new(760.0, 590.0));
+        ui.show().unwrap();
+        let element = |label: &str| {
+            ElementHandle::find_by_accessible_label(&ui, label)
+                .next()
+                .unwrap_or_else(|| panic!("找不到 {label}"))
+        };
+        let check_text = |label: &str| {
+            slint::platform::update_timers_and_animations();
+            let text = element(label);
+            let (at, size) = (text.absolute_position(), text.size());
+            assert!(
+                at.x >= 0.0 && at.x + size.width <= 760.0,
+                "{label} {at:?} {size:?}"
+            );
+            assert!(
+                at.y >= 0.0 && size.height > 30.0 && at.y + size.height <= 590.0,
+                "{label} {at:?} {size:?}"
+            );
+            assert!(at.y + size.height <= element("Close").absolute_position().y);
+        };
+        check_text(
+            "TabTile was updated, but the old version is still running. Quit and reopen it to use Settings.",
+        );
+        let button = element("Quit and Reopen");
+        let close = element("Close");
+        assert!(close.absolute_position().x + close.size().width <= button.absolute_position().x);
+        assert!(button.absolute_position().x + button.size().width <= 760.0);
+        assert!(button.absolute_position().y + button.size().height <= 590.0);
+        button.mock_single_click(PointerEventButton::Left);
+        assert_eq!(ui.get_fatal(), "Reopening TabTile…");
+        for label in ["Close", "Quit and Reopen"] {
+            let disabled = element(label);
+            assert_eq!(disabled.accessible_enabled(), Some(false));
+            disabled.mock_single_click(PointerEventButton::Left);
+        }
+        assert_eq!(calls.get(), 1);
+        assert!(!closed.get());
+        app.borrow().finish_reopen(Err(failure));
+        app.borrow().on_close();
+        assert!(!closed.get());
+        check_text(message);
+        assert_eq!(
+            ElementHandle::find_by_accessible_label(&ui, "Quit and Reopen").count(),
+            0
+        );
+        element("Close").mock_single_click(PointerEventButton::Left);
+        assert!(closed.get());
+    }
+}
