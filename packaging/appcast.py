@@ -1,4 +1,4 @@
-"""用 OpenSSL 3 签署安装包，按随应用分发的公钥验签并生成两份更新清单。"""
+"""用 OpenSSL 3 签署安装包和差分包，按随应用分发的公钥验签并生成两份更新清单。"""
 
 import argparse
 import base64
@@ -15,10 +15,11 @@ REPOSITORY = "https://github.com/Jason213/TabTile"
 ED25519_HEADER = bytes.fromhex("302a300506032b6570032100")
 
 
-def enclosure(package, tag, os_name, key, public_der, signature):
+def enclosure(package, tag, os_name, key, public_der, signature, delta_from=None):
     """用 key 签署 package 并以 public_der 验证，失败抛出异常。signature 为临时文件。
 
-    返回实际发布标签 tag 下的下载项，只有 Windows 包携带架构 os_name 与安装参数。
+    返回实际发布标签 tag 下的下载项。Windows 包携带架构 os_name 与安装参数，
+    macOS 差分包用 delta_from 指定旧应用的 CFBundleVersion。
     """
     length = package.stat().st_size
     command = ["openssl", "pkeyutl", "-rawin", "-in", package]
@@ -43,6 +44,8 @@ def enclosure(package, tag, os_name, key, public_der, signature):
     if os_name:
         attributes["sparkle:os"] = os_name
         attributes["sparkle:installerArguments"] = "/SILENT /SP- /UPDATED"
+    if delta_from:
+        attributes["sparkle:deltaFrom"] = delta_from
     fields = " ".join(f"{name}={quoteattr(value)}" for name, value in attributes.items())
     return f"<enclosure {fields} />"
 
@@ -76,14 +79,25 @@ def generate(tag, version, dist, notes_html, key, public_key=PUBLIC_KEY):
             work = Path(directory)
             public_der = work / "public.der"
             public_der.write_bytes(ED25519_HEADER + raw)
+            signature = work / "package.sig"
             for platform, files in packages.items():
                 downloads = "\n      ".join(
-                    enclosure(dist / name, tag, os_name, key, public_der, work / "package.sig")
+                    enclosure(dist / name, tag, os_name, key, public_der, signature)
                     for name, os_name in files
                 )
                 minimum = ""
                 if platform == "macos":
                     minimum = "\n      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>"
+                    prefix = f"TabTile-{version}-macos-from-"
+                    deltas = [
+                        enclosure(package, tag, None, key, public_der, signature,
+                                  delta_from=package.stem[len(prefix):])
+                        for package in sorted(dist.glob(f"{prefix}?*.delta"))
+                    ]
+                    if deltas:
+                        downloads += "\n      <sparkle:deltas>\n        "
+                        downloads += "\n        ".join(deltas)
+                        downloads += "\n      </sparkle:deltas>"
                 xml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
   <channel>

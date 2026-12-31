@@ -40,7 +40,7 @@ cp LICENSE NOTICE "$WORK/volume/"
 
 scripts/mac-app-bundle.sh --prebuilt "$WORK"
 ln -s /Applications "$WORK/volume/Applications"
-hdiutil create -format UDZO -fs HFS+ -volname "$APP_NAME" \
+hdiutil create -format ULMO -fs HFS+ -volname "$APP_NAME" \
   -srcfolder "$WORK/volume" "$WORK/$DMG"
 mv -f "$WORK/$DMG" "$DIST/$DMG"
 shasum -a 256 "$DIST/$DMG"

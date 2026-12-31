@@ -1,4 +1,4 @@
-"""使用临时 Ed25519 密钥和三个不同的安装包核对发布清单。"""
+"""使用临时 Ed25519 密钥、安装包和差分包核对发布清单。"""
 
 import base64
 from email.utils import parsedate_to_datetime
@@ -103,6 +103,46 @@ class AppcastTests(unittest.TestCase):
                 )
                 verified.append(filename)
         self.assertCountEqual(verified, [MAC, X64, ARM64])
+
+    def test_macos_deltas_are_signed_for_each_source_version(self):
+        """候选版只在完整 DMG 后列出本版本的差分，各自用独立导出的公钥验签。"""
+        versions = ["1.2.0", "1.2.2"]
+        for index, version in enumerate(reversed(versions)):
+            (self.dist / f"TabTile-1.2.3-macos-from-{version}.delta").write_bytes(b"delta" * (index + 1))
+        (self.dist / "TabTile-1.2.2-macos-from-1.2.0.delta").write_bytes(b"other")
+        self.generate()
+
+        base = "https://github.com/Jason213/TabTile/releases/download/v1.2.3-rc.2/"
+        mac = ET.parse(self.dist / "appcast-macos.xml")
+        [item] = mac.findall("channel/item")
+        [full] = item.findall("enclosure")
+        self.assertEqual(full.get("url"), base + MAC)
+        self.assertIsNone(full.get(SPARKLE + "deltaFrom"))
+        groups = item.findall(SPARKLE + "deltas")
+        self.assertEqual(len(groups), 1)
+        self.assertLess(list(item).index(full), list(item).index(groups[0]))
+        deltas = groups[0].findall("enclosure")
+        self.assertEqual([entry.get(SPARKLE + "deltaFrom") for entry in deltas], versions)
+        signature = self.root / "check.sig"
+        for entry, version in zip(deltas, versions):
+            package = self.dist / f"TabTile-1.2.3-macos-from-{version}.delta"
+            self.assertEqual(entry.get("url"), base + package.name)
+            self.assertEqual(entry.get("length"), str(package.stat().st_size))
+            self.assertEqual(entry.get("type"), "application/octet-stream")
+            signature.write_bytes(base64.b64decode(entry.attrib[SPARKLE + "edSignature"], validate=True))
+            subprocess.run(
+                ["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER",
+                 "-inkey", self.der, "-sigfile", signature, "-in", package],
+                check=True, stdout=subprocess.DEVNULL,
+            )
+        windows = ET.parse(self.dist / "appcast-windows.xml")
+        self.assertIsNone(windows.find(".//" + SPARKLE + "deltas"))
+
+    def test_macos_without_deltas_omits_group(self):
+        """没有差分包时不输出空的差分列表。"""
+        self.generate()
+        mac = ET.parse(self.dist / "appcast-macos.xml")
+        self.assertIsNone(mac.find(".//" + SPARKLE + "deltas"))
 
     def test_wrong_key_fails_without_feeds(self):
         """私钥与指定公钥不匹配时不能沿用上次的清单或留下临时签名。"""

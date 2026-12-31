@@ -58,10 +58,24 @@ jobs:
           security find-identity -p codesigning "$keychain"
       - name: Build dmg
         run: scripts/mac-release.sh
+      - name: Build macOS deltas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous="$RUNNER_TEMP/previous"
+          mkdir "$previous"
+          gh release list --exclude-drafts --exclude-pre-releases --limit 3 \
+            --json tagName --jq '.[].tagName' > "$RUNNER_TEMP/release-tags"
+          while IFS= read -r tag; do
+            gh release download "$tag" --pattern '*-macos-universal.dmg' --dir "$previous"
+          done < "$RUNNER_TEMP/release-tags"
+          scripts/mac-deltas.sh target/dist/*-macos-universal.dmg "$previous"
       - uses: actions/upload-artifact@v7
         with:
           name: macos
-          path: target/dist/*.dmg
+          path: |
+            target/dist/*.dmg
+            target/dist/*.delta
           if-no-files-found: error
       - name: Remove signing keychain
         if: always()

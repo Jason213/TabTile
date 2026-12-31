@@ -25,7 +25,7 @@ Keep using the same certificate for every release. macOS ties the Accessibility 
 
 ### Update signing key
 
-Sparkle and WinSparkle use one Ed25519 key pair for the DMG and both Windows installers. **Keep the existing key for an established release channel.** Only when setting up a new channel, use Bash and OpenSSL 3 to create a private PEM outside the repository and export the 32-byte public key in Base64.
+Sparkle and WinSparkle use one Ed25519 key pair for the DMG, macOS deltas and both Windows installers. **Keep the existing key for an established release channel.** Only when setting up a new channel, use Bash and OpenSSL 3 to create a private PEM outside the repository and export the 32-byte public key in Base64.
 
 ```bash
 (
@@ -62,16 +62,23 @@ If the update key is lost, installed Windows copies need a manual upgrade. On ma
    git push origin v1.2.0
    ```
 
-4. The workflow uses the Markdown file as the draft body and renders it as HTML for both feeds. An empty result stops the release. It signs the DMG and both installers with OpenSSL 3, verifies each against the public key in the tagged commit, then generates the checksums. The draft contains eight files.
-   - `TabTile-<version>-macos-universal.dmg` contains the universal app signed with the project certificate, without notarization.
+4. The workflow uses the Markdown file as the draft body and renders it as HTML for both feeds. An empty result stops the release. It signs the DMG, each delta and both installers with OpenSSL 3, verifies each against the public key in the tagged commit, then generates the checksums. The draft contains eight files plus up to three deltas (8–11 files in total).
+   - `TabTile-<version>-macos-universal.dmg` uses ULMO compression and contains the universal app signed with the project certificate, without notarization.
+   - `TabTile-<version>-macos-from-<old-version>.delta` updates the signed app from an earlier DMG to the signed app in the new DMG. Both versions come from the apps' `CFBundleVersion` values.
    - `TabTile-<version>-windows-<x64|arm64>-setup.exe` and `TabTile-<version>-windows-<x64|arm64>.zip` have no Windows code signature. Only the installers include WinSparkle.
    - `appcast-macos.xml` and `appcast-windows.xml` carry the package signatures.
-   - `SHA256SUMS.txt` covers the other seven files.
+   - `SHA256SUMS.txt` covers the DMG, every delta, both installers, both zips and both feeds (7–10 files).
+
+The macOS job downloads the universal DMGs from the three most recent published releases, excluding drafts and prereleases. A failed download stops the job. `scripts/mac-deltas.sh` skips apps without `Sparkle.framework` (1.1.6 and earlier). It applies each delta to the old app and checks the restored version and code signature before keeping the delta. The full DMG is always available.
+
+The copy of Sparkle in the **old app** applies the delta. When upgrading Sparkle, check that each supported source version can still read the delta format produced by the new tool.
 
 ## Before publishing
 
-1. Download all eight files from the draft and run `shasum -a 256 -c SHA256SUMS.txt` in that directory.
-2. Check both XML files for one item each, the bilingual notes, and the workspace version without a tag prefix or RC suffix. Check every download URL against the actual tag, including any RC suffix, and each length and Ed25519 signature against its package. The macOS feed targets the DMG and requires macOS 14.0. The Windows feed targets the x64 and ARM64 installers with `/SILENT /SP- /UPDATED`. Neither zip belongs in a feed.
+1. Download all files from the draft, including any deltas, and run `shasum -a 256 -c SHA256SUMS.txt` in that directory.
+2. Check both XML files for one item each, the bilingual notes, and the workspace version without a tag prefix or RC suffix. Check every download URL against the actual tag, including any RC suffix, and each length and Ed25519 signature against its package.
+   - The macOS feed requires macOS 14.0. The only direct `enclosure` under `item` must point to the full DMG. Check that `sparkle:deltas` has one `enclosure` per draft delta and is absent when there are none. Match each `sparkle:deltaFrom` exactly to the old app's `CFBundleVersion` and check the tagged `.delta` URL, byte length and Ed25519 signature against the draft asset.
+   - The Windows feed targets the x64 and ARM64 installers with `/SILENT /SP- /UPDATED` and contains no deltas. Neither zip belongs in a feed.
 3. On macOS, install over the previous version and confirm the layout shortcuts still work without granting Accessibility again. On Windows, run the installer while TabTile is running, reopen the app and check that settings are preserved. Confirm the portable zip has no `WinSparkle.dll`.
 4. Publish the stable draft as the latest release on GitHub, or run `gh release edit v<version> --draft=false --latest`. The app reads both platform feeds through `releases/latest/download/`. Keep candidates marked as prereleases.
 
@@ -108,7 +115,7 @@ gh secret set MACOS_SIGNING_P12_PASSWORD < ~/TabTile-signing/TabTile-Signing.p12
 
 ### 更新签名密钥
 
-Sparkle 和 WinSparkle 共用一对 Ed25519 密钥，为 DMG 和两个 Windows 安装程序签名。**已有发布渠道须沿用原密钥。** 仅在首次建立发布渠道时，用 Bash 和 OpenSSL 3 在仓库外生成私钥 PEM，并将 32 字节原始公钥导出为 Base64。
+Sparkle 和 WinSparkle 共用一对 Ed25519 密钥，为 DMG、macOS 差分包和两个 Windows 安装程序签名。**已有发布渠道须沿用原密钥。** 仅在首次建立发布渠道时，用 Bash 和 OpenSSL 3 在仓库外生成私钥 PEM，并将 32 字节原始公钥导出为 Base64。
 
 ```bash
 (
@@ -145,16 +152,23 @@ gh secret set UPDATE_ED25519_PRIVATE_KEY < "$HOME/TabTile-signing/TabTile-update
    git push origin v1.2.0
    ```
 
-4. 工作流直接用 Markdown 文件作为草稿正文，转成 HTML 后写入两份更新清单。转换结果为空时停止发布。工作流用 OpenSSL 3 对 DMG 和两个安装程序签名，用标签对应提交里的公钥逐包验签，最后计算校验和。草稿共含八个文件。
-   - `TabTile-<版本>-macos-universal.dmg` 包含通用版应用，使用项目证书签名，未经公证。
+4. 工作流直接用 Markdown 文件作为草稿正文，转成 HTML 后写入两份更新清单。转换结果为空时停止发布。工作流用 OpenSSL 3 对 DMG、每个差分包和两个安装程序签名，用标签对应提交里的公钥逐包验签，最后计算校验和。草稿包含八个固定文件和最多三个差分包，共 8 至 11 个文件。
+   - `TabTile-<版本>-macos-universal.dmg` 使用 ULMO 压缩，包含用项目证书签名的通用版应用，未经公证。
+   - `TabTile-<版本>-macos-from-<旧版本>.delta` 将旧版 DMG 中已签名的应用更新为新版 DMG 中已签名的应用。新旧版本号均取自各自应用的 `CFBundleVersion`。
    - `TabTile-<版本>-windows-<x64|arm64>-setup.exe` 与 `TabTile-<版本>-windows-<x64|arm64>.zip` 均没有 Windows 代码签名。只有安装程序包含 WinSparkle。
    - `appcast-macos.xml` 和 `appcast-windows.xml` 包含对应更新包的签名。
-   - `SHA256SUMS.txt` 列出其余七个文件的校验和。
+   - `SHA256SUMS.txt` 覆盖 DMG、全部差分包、两个安装程序、两个 zip 和两份更新清单，共 7 至 10 个文件。
+
+macOS 任务下载最近三个已公开正式版的通用 DMG，排除草稿和预发布版。下载失败时任务停止。`scripts/mac-deltas.sh` 跳过没有 `Sparkle.framework` 的旧应用（1.1.6 及更早版本）。每生成一个差分包，脚本都会用旧应用还原一次，核对还原后的版本号和代码签名，通过后才保留差分包。完整 DMG 始终提供。
+
+差分由**旧版应用自带的 Sparkle** 还原。升级 Sparkle 时，须确认每个提供差分的旧版本仍能读取新工具生成的差分格式。
 
 ## 发布前检查
 
-1. 下载草稿的八个文件，在同一目录中运行 `shasum -a 256 -c SHA256SUMS.txt` 核对。
-2. 确认两份 XML 各有一条记录，含双语说明，版本号与工作区一致，不带标签前缀和候选后缀。逐包核对下载地址使用实际标签（保留候选后缀），长度和 Ed25519 签名与包匹配。macOS 清单指向 DMG，最低系统为 14.0。Windows 清单指向 x64 与 ARM64 安装程序，参数均为 `/SILENT /SP- /UPDATED`。两份清单都不应指向 zip。
+1. 下载草稿的全部文件（含所有差分包），在同一目录中运行 `shasum -a 256 -c SHA256SUMS.txt` 核对。
+2. 确认两份 XML 各有一条记录，含双语说明，版本号与工作区一致，不带标签前缀和候选后缀。逐包核对下载地址使用实际标签（保留候选后缀），长度和 Ed25519 签名与包匹配。
+   - macOS 清单最低系统为 14.0，`item` 直属的 `enclosure` 只有完整 DMG。确认 `sparkle:deltas` 下的 `enclosure` 与草稿里的差分包一一对应，没有差分包时应省略 `sparkle:deltas`。逐条确认 `sparkle:deltaFrom` 与旧应用的 `CFBundleVersion` 逐字一致，并核对带实际标签的 `.delta` 网址、字节长度和 Ed25519 签名。
+   - Windows 清单指向 x64 与 ARM64 安装程序，参数均为 `/SILENT /SP- /UPDATED`，不含差分。两份清单都不应指向 zip。
 3. 在 macOS 上覆盖安装旧版本，确认布局快捷键仍然可用，不需要重新授权辅助功能。在 Windows 上，趁 TabTile 正在运行时运行安装程序，重开应用后确认配置保留。检查免安装 zip 中没有 `WinSparkle.dll`。
 4. 在 GitHub 上把正式版草稿发布为最新版，或运行 `gh release edit v<版本> --draft=false --latest`。应用通过 `releases/latest/download/` 读取各平台清单。候选版仍须标记为预发布。
 
